@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -86,14 +87,14 @@ class InitOptionsTests(unittest.TestCase):
                 for name in existing:
                     (self.root / name).write_text('operator-owned bytes\n')
                 before = {path.relative_to(self.root): path.read_bytes()
-                          for path in self.root.rglob('*') if path.is_file()}
+                          for path in self.root.rglob('*') if path.is_file() and 'runtime' not in path.parts}
                 result = self.invoke('--name', '新词典', '--port', '18081')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('本次未写入配置', result.stderr)
                 self.assertIn('./dictionary init', result.stderr)
                 self.assertIn('./dictionary check', result.stderr)
                 after = {path.relative_to(self.root): path.read_bytes()
-                         for path in self.root.rglob('*') if path.is_file()}
+                         for path in self.root.rglob('*') if path.is_file() and 'runtime' not in path.parts}
                 self.assertEqual(before, after)
                 for name in existing:
                     (self.root / name).unlink()
@@ -134,6 +135,70 @@ class InitOptionsTests(unittest.TestCase):
             initialize(['--name', '家乡词典'])
         for name in ['.env', 'config/site.json', 'config/version.json']:
             self.assertFalse((self.root / name).exists(), name)
+
+    def paused_process(self, script):
+        process = subprocess.Popen([sys.executable, '-c', script, str(self.root)],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+        deadline = time.monotonic() + 15
+        while not (self.root / 'paused').exists():
+            if process.poll() is not None:
+                self.fail('Initialization exited before the test pause: ' + process.communicate()[1])
+            if time.monotonic() >= deadline:
+                self.fail('Initialization did not reach the test pause')
+            time.sleep(0.02)
+        return process
+
+    def test_concurrent_default_init_cannot_interleave_between_custom_files(self):
+        process = self.paused_process('''
+import runpy, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+initialize = runpy.run_path(str(root / 'dictionary'))['initialize']
+original_open = Path.open
+def paused_open(path, *args, **kwargs):
+    if path.name == 'site.json' and args == ('x',):
+        (root / 'paused').write_text('ready')
+        sys.stdin.readline()
+    return original_open(path, *args, **kwargs)
+Path.open = paused_open
+initialize(['--name', '并发词典', '--port', '18081'])
+''')
+        environment = (self.root / '.env').read_bytes()
+        for arguments in [(), ('--name', '另一个词典')]:
+            result = self.invoke(*arguments)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('另一个初始化正在进行', result.stderr)
+            self.assertEqual((self.root / '.env').read_bytes(), environment)
+            self.assertFalse((self.root / 'config/site.json').exists())
+            self.assertFalse((self.root / 'config/version.json').exists())
+        stdout, stderr = process.communicate('\n', timeout=15)
+        self.assertEqual(process.returncode, 0, stdout + stderr)
+        env, site = self.config()
+        self.assertEqual(env['HTTP_PORT'], '18081')
+        self.assertEqual(site['name'], '并发词典')
+        self.assertEqual(site['mobileUrl'], 'http://localhost:18081/mobile')
+        self.assertEqual(self.invoke().returncode, 0, 'successful initialization releases its lock')
+
+    def test_process_exit_releases_the_lock_without_removing_its_file(self):
+        process = self.paused_process('''
+import runpy, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+lock = runpy.run_path(str(root / 'dictionary'))['initialization_lock']
+with lock():
+    (root / 'paused').write_text('ready')
+    sys.stdin.readline()
+''')
+        result = self.invoke()
+        self.assertNotEqual(result.returncode, 0)
+        process.kill()
+        process.communicate(timeout=15)
+        self.assertTrue((self.root / 'runtime/init-lock.sqlite3').exists())
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / 'config/version.json').exists())
 
 
 if __name__ == '__main__':

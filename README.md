@@ -8,6 +8,8 @@
 
 按[安装指南](docs/install.md)获取源码，安装 Docker（含 Compose v2）和 Python 3.10+，启动 Docker，然后在本目录打开终端：
 
+首次初始化前可选择：直接用下面的命令体验示例；或将第一行换成 `./dictionary init --name "家乡词典" --dialect "客家话" --port 18081`，一次设置自己的词典与访问端口。两种方式选一个即可，详见[初始化设置](docs/install.md#初始化和修改站点)。
+
 ```sh
 ./dictionary init
 ./dictionary start

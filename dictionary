@@ -4,6 +4,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+from contextlib import contextmanager
 import importlib.util
 import ipaddress
 import uuid
@@ -13,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import re
 import subprocess
+import sqlite3
 import sys
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +40,27 @@ def init_port(value):
     return port
 
 
+@contextmanager
+def initialization_lock():
+    # SQLite releases its process lock even after interruption. A remaining file
+    # is harmless, unlike an exclusive lockfile that needs manual removal.
+    runtime = ROOT / 'runtime'
+    runtime.mkdir(exist_ok=True)
+    connection = None
+    try:
+        try:
+            connection = sqlite3.connect(runtime / 'init-lock.sqlite3', timeout=0)
+            connection.execute('BEGIN IMMEDIATE')
+        except sqlite3.Error as error:
+            if 'locked' in str(error).lower():
+                fail('另一个初始化正在进行，请等其结束后重试。本次未写入配置。')
+            fail('无法取得初始化锁：' + str(error))
+        yield
+    finally:
+        if connection is not None:
+            connection.close()
+
+
 def initialize(arguments):
     parser = argparse.ArgumentParser(prog='./dictionary init', allow_abbrev=False,
                                      description='为新词典生成配置；已有配置不会被覆盖。')
@@ -45,6 +68,11 @@ def initialize(arguments):
     parser.add_argument('--dialect', type=init_text, help='方言名称；代码暂设为 und，可在 JSON 中补充')
     parser.add_argument('--port', type=init_port, help='本机端口，同时设置电脑和手机入口')
     options = parser.parse_args(arguments)
+    with initialization_lock():
+        initialize_configuration(options)
+
+
+def initialize_configuration(options):
     customized = any(value is not None for value in vars(options).values())
     targets = ['.env', 'config/site.json']
     if customized:
