@@ -4,11 +4,12 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tarfile
+import tempfile
 
 SERVICES = ('backend', 'website')
 IMAGE_ID = re.compile(r'sha256:[0-9a-f]{64}')
@@ -16,7 +17,7 @@ PLATFORMS = {'linux/amd64', 'linux/arm64'}
 
 
 def docker(*args):
-    return subprocess.check_output(['docker', *args], text=True).strip()
+    return subprocess.check_output(['docker', *args], text=True, stderr=subprocess.PIPE).strip()
 
 
 def inspect_image(reference):
@@ -43,52 +44,147 @@ def regular_file(path):
 
 
 def verify_archive(path, images):
-    # Read metadata only. Never extract Docker layers into the installation.
+    # Read metadata only, not layer contents. Docker classic and containerd
+    # stores may identify the same image by config, manifest or index digest.
     with tarfile.open(path, 'r:') as archive:
+        members = archive.getmembers()
+        names = {member.name for member in members}
+        if len(names) != len(members):
+            raise ValueError('镜像归档包含重复文件名。')
         def read(name):
             member = archive.getmember(name)
             if not member.isfile() or member.size > 4 * 1024 * 1024:
                 raise ValueError('镜像归档元数据无效。')
             return archive.extractfile(member).read()
+        def layer(name, size=None):
+            member = archive.getmember(name)
+            if not member.isfile() or (size is not None and member.size != size):
+                raise ValueError('镜像归档层文件缺失或大小不符。')
         manifest = json.loads(read('manifest.json'))
         if not isinstance(manifest, list) or not 1 <= len(manifest) <= 2:
             raise ValueError('归档必须只包含选定的后端和网站镜像。')
-        expected = {image['id']: image['platform'] for image in images.values()}
-        actual = {}
+        configs, layers, references = {}, {}, {}
         for item in manifest:
             if item.get('RepoTags'):
                 raise ValueError('归档包含可覆盖本机标签的镜像；请使用本工具按 image ID 重新导出。')
             config = read(item['Config'])
             image_id = 'sha256:' + hashlib.sha256(config).hexdigest()
             details = json.loads(config)
-            actual[image_id] = details['os'] + '/' + details['architecture']
-        if actual != expected:
-            raise ValueError('归档内镜像 ID 或平台与清单不符。')
-        # Docker's modern save format also has an OCI index. Ref-name tags in
-        # that index must not bypass the no-retag check above.
-        if 'index.json' in archive.getnames():
+            configs[image_id] = details['os'] + '/' + details['architecture']
+            layers[image_id] = item['Layers']
+            for name in item['Layers']:
+                layer(name)
+            references[image_id] = {image_id}
+
+        if 'index.json' in names:
+            def unnamed(document):
+                if isinstance(document, dict):
+                    annotations = document.get('annotations') or {}
+                    if any(annotations.get(key) for key in (
+                            'org.opencontainers.image.ref.name', 'io.containerd.image.name')):
+                        raise ValueError('归档 OCI 索引包含镜像标签，请按 image ID 重新导出。')
+                    for value in document.values():
+                        unnamed(value)
+                elif isinstance(document, list):
+                    for value in document:
+                        unnamed(value)
+            def blob(descriptor):
+                digest = descriptor['digest']
+                if not IMAGE_ID.fullmatch(digest):
+                    raise ValueError('OCI 描述符摘要无效。')
+                content = read('blobs/sha256/' + digest[7:])
+                if hashlib.sha256(content).hexdigest() != digest[7:] or len(content) != descriptor['size']:
+                    raise ValueError('OCI 描述符内容与摘要不符。')
+                return json.loads(content)
+            def resolve(descriptor, ancestors=()):
+                unnamed(descriptor)
+                digest = descriptor['digest']
+                if digest in ancestors or len(ancestors) > 8 or len(references) > 32:
+                    raise ValueError('OCI 索引结构超出支持范围。')
+                document = blob(descriptor)
+                unnamed(document)
+                kind = descriptor['mediaType']
+                if kind in ('application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json'):
+                    found = set()
+                    for child in document['manifests']:
+                        found.update(resolve(child, ancestors + (digest,)))
+                elif kind in ('application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'):
+                    details = blob(document['config'])
+                    config_id = document['config']['digest']
+                    if configs.get(config_id) != details['os'] + '/' + details['architecture']:
+                        raise ValueError('OCI 索引的镜像 ID 或平台与 Docker 清单不符。')
+                    oci_layers = []
+                    for item in document['layers']:
+                        if not IMAGE_ID.fullmatch(item['digest']):
+                            raise ValueError('OCI 层摘要无效。')
+                        name = 'blobs/sha256/' + item['digest'][7:]
+                        layer(name, item['size'])
+                        oci_layers.append(name)
+                    if oci_layers != layers[config_id]:
+                        raise ValueError('OCI 索引的层文件与 Docker 清单不符。')
+                    found = {config_id}
+                else:
+                    raise ValueError('OCI 归档包含不支持的描述符类型。')
+                references[digest] = found
+                return found
             index = json.loads(read('index.json'))
-            for item in index.get('manifests', []):
-                if item.get('annotations', {}).get('org.opencontainers.image.ref.name'):
-                    raise ValueError('归档 OCI 索引包含镜像标签，请按 image ID 重新导出。')
+            unnamed(index)
+            oci_configs = set()
+            for descriptor in index['manifests']:
+                oci_configs.update(resolve(descriptor))
+            if oci_configs != set(configs):
+                raise ValueError('OCI 索引包含额外或缺失的镜像。')
+
+        resolved, selected = {}, set()
+        for service, image in images.items():
+            matched = references.get(image['id'], set())
+            if len(matched) != 1:
+                raise ValueError('归档镜像 ID 无法唯一对应单平台镜像；请导出单平台镜像。')
+            config_id = next(iter(matched))
+            if configs[config_id] != image['platform']:
+                raise ValueError('归档内镜像平台与清单不符。')
+            selected.add(config_id)
+            resolved[service] = [image['id']] + sorted(
+                reference for reference, items in references.items()
+                if items == matched and reference != image['id'])
+        if selected != set(configs):
+            raise ValueError('归档包含清单以外的镜像 ID。')
+        return resolved
 
 
 def save_bundle(directory, backend, website):
+    if directory.exists() or directory.is_symlink():
+        raise FileExistsError(f'输出目录已存在，不覆盖：{directory}')
     images = {service: inspect_image(reference) for service, reference in zip(SERVICES, (backend, website))}
     if len({item['platform'] for item in images.values()}) != 1:
         raise ValueError('后端和网站镜像必须属于同一平台。')
-    directory.mkdir(parents=False, exist_ok=False)
-    archive = directory / 'images.tar'
-    ids = sorted({item['id'] for item in images.values()})
-    subprocess.run(['docker', 'image', 'save', '--output', str(archive), *ids], check=True)
-    verify_archive(archive, images)
-    record = {
-        'schemaVersion': 1,
-        'createdAt': datetime.now(timezone.utc).isoformat(),
-        'images': images,
-        'archive': {'file': 'images.tar', 'sha256': file_hash(archive), 'bytes': archive.stat().st_size},
-    }
-    (directory / 'images.json').write_text(json.dumps(record, ensure_ascii=False, indent=2) + '\n')
+    # Build beside the destination, and remove a partial multi-GB save on any
+    # ordinary error or Ctrl+C. Only publish complete, validated files.
+    with tempfile.TemporaryDirectory(prefix='.' + directory.name + '.partial-', dir=directory.parent) as temporary:
+        staging = Path(temporary)
+        archive = staging / 'images.tar'
+        ids = sorted({item['id'] for item in images.values()})
+        subprocess.run(['docker', 'image', 'save', '--output', str(archive), *ids], check=True)
+        verify_archive(archive, images)
+        record = {
+            'schemaVersion': 1,
+            'createdAt': datetime.now(timezone.utc).isoformat(),
+            'images': images,
+            'archive': {'file': 'images.tar', 'sha256': file_hash(archive), 'bytes': archive.stat().st_size},
+        }
+        (staging / 'images.json').write_text(json.dumps(record, ensure_ascii=False, indent=2) + '\n')
+        directory.mkdir(mode=0o700, parents=False, exist_ok=False)
+        published = []
+        try:
+            for name in ('images.tar', 'images.json'):
+                target = directory / name
+                os.link(staging / name, target)  # Same filesystem; never replace an existing file.
+                published.append(target)
+        except BaseException:
+            for target in published:
+                target.unlink()
+            directory.rmdir()
+            raise
     print(f'已保存镜像包：{directory}\n平台：{images["backend"]["platform"]}\n仅含选定镜像；源码、配置和数据备份须另外准备。')
 
 
@@ -109,7 +205,7 @@ def check_bundle(directory):
     archive = regular_file(directory / 'images.tar')
     if archive.stat().st_size != description['bytes'] or file_hash(archive) != description['sha256']:
         raise ValueError('镜像归档大小或 SHA-256 校验失败，请重新复制可信来源的镜像包。')
-    verify_archive(archive, record['images'])
+    record['resolvedReferences'] = verify_archive(archive, record['images'])
     return record
 
 
@@ -121,12 +217,22 @@ def load_bundle(directory):
     if platform != expected:
         raise ValueError(f'目标 Docker 平台 {platform} 与镜像 {expected} 不同；请在目标平台重新构建，不自动启用模拟运行。')
     subprocess.run(['docker', 'image', 'load', '--input', str(directory / 'images.tar')], check=True)
-    for item in record['images'].values():
-        if inspect_image(item['id']) != item:
+    runtime = {}
+    for service, item in record['images'].items():
+        candidates = record['resolvedReferences'][service]
+        for reference in candidates:
+            try:
+                loaded = inspect_image(reference)
+            except subprocess.CalledProcessError:
+                continue
+            if loaded['platform'] == item['platform'] and loaded['id'] in candidates:
+                runtime[service] = loaded['id']
+                break
+        if service not in runtime:
             raise ValueError('加载后的镜像 ID 或平台与清单不符。')
     print('\n镜像已载入。先在匹配版本的源码目录初始化/核对配置，再在同一终端执行：')
     for service in SERVICES:
-        print(f'export {service.upper()}_IMAGE={record["images"][service]["id"]}')
+        print(f'export {service.upper()}_IMAGE={runtime[service]}')
     print('./dictionary start --no-build --pull never')
     print('已有 Traefik 部署改用：./dictionary --traefik start --no-build --pull never')
     print('为后续管理/重启保留这些镜像 ID：把 .env 中 BACKEND_IMAGE 与 WEBSITE_IMAGE 改为上面的值。')
@@ -153,6 +259,8 @@ def main():
             print('镜像包校验通过：' + record['images']['backend']['platform'])
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, tarfile.TarError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'镜像复用失败：{error}\n')
+    except KeyboardInterrupt:
+        parser.exit(130, '已取消镜像操作。\n')
 
 
 if __name__ == '__main__':
