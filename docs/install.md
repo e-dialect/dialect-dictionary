@@ -64,6 +64,16 @@ curl --fail http://localhost:18080/healthz
 
 停止保留数据；第二条适用于已有所需本地镜像。另一台主机没有镜像时用普通 `./dictionary start` 从源码构建。镜像平台必须与主机匹配；可变的 `latest` 标签不能证明是同一版本，搬家时记录镜像 ID 和平台。
 
+## 应用站点配置
+
+词典已经运行，只改站名、方言或来源说明时，可以复用当前部署的后端和网页镜像。先确认 `BACKEND_IMAGE`、`WEBSITE_IMAGE` 在本机仍指向这次部署的版本。保存站点 JSON 后，在原安装目录执行：
+
+```sh
+./dictionary start --no-build --pull never --force-recreate --no-deps backend website
+```
+
+已有 Traefik 的实例在 `start` 前加 `--traefik`，独立代理实例加 `--traefik-standalone`。这个命令会短暂中断词典访问，只重新创建两个应用容器，保留原数据卷。后端重新读取配置，网页容器重新生成 Web 和 H5 使用的配置脚本。看到启动成功后，分别刷新电脑网页与手机网页，核对新站名。若只保存 JSON 就刷新，正在运行的容器仍可能提供旧配置。
+
 ## 遇到问题
 
 - **Docker 无法连接**：先确认 Docker 服务已启动。
