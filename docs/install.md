@@ -36,7 +36,18 @@ cat VERSION
 ./dictionary init
 ```
 
-这会从示例生成 `.env`、`config/site.json`，不覆盖已有文件。用文本编辑器修改：
+这会从示例生成 `.env`、`config/site.json`，不覆盖已有文件。
+
+新安装也可以一次设置自己的站名、方言和端口，无须在多个文件中同步填写。例如：
+
+```sh
+./dictionary init --name "家乡词典" --dialect "客家话" --port 18081
+./dictionary start
+```
+
+站名同时用作简称；端口会一起写入 `.env` 和电脑、手机入口。上例启动后访问 `http://localhost:18081/` 或 `http://localhost:18081/mobile/`。这三个参数均可单独使用；`--dialect` 将方言代码暂设为 `und`，知道合适代码后可在 JSON 中补充。内容来源仍保留演示说明，导入自己的资料前请核对并修改。
+
+带参数的 `init` 仅用于尚无 `.env` 和 `config/site.json` 的新安装；任一文件已存在时，会整次退出而不覆盖或补写。已有安装直接编辑下列文件；若之前只生成了一份，先运行无参数的 `./dictionary init` 补齐，再修改并运行 `./dictionary check`。不要为重新初始化而删除已有配置或更换实例名。
 
 | 文件 | 常改内容 |
 | --- | --- |
