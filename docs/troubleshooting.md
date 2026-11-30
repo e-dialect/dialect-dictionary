@@ -18,14 +18,43 @@
 
 下载依赖较慢时先看构建日志，不同时重复启动多套构建。失败后修复具体问题；已有两张完整本地镜像时，可用 `./dictionary start --no-build --pull never`，这不会替你补上缺失镜像。
 
-网站未就绪时查看：
+网站未就绪时，先用与启动时相同的模式查看状态和日志：
 
 ```sh
-docker compose ps -a
-docker compose logs --tail=80 backend website
+# 普通本机实例
+./dictionary status
+./dictionary logs
+
+# 复用已有 Traefik
+./dictionary --traefik status
+./dictionary --traefik logs
+
+# 独立 Traefik（仅适用于按该模式启动的实例）
+./dictionary --traefik-standalone status
+./dictionary --traefik-standalone logs
 ```
 
-这两条适用于普通 `.env` 实例。使用代理、恢复副本或自定义组合时，必须沿用原来的 `--env-file`、`-p`、`-f`，否则可能查错项目；[备份指南](backup.md)提供三种模式的统一选择方式。
+`status` 显示当前安装的项目名、每个服务的容器状态和健康检查结果，不自动输出应用日志。`check` 只校验配置，成功不代表服务正在运行。容器均为运行状态且已有健康检查通过时，`status` 返回 0；未创建、已停止、仍在启动或不健康时返回非零，并显示同模式的下一步命令。独立代理没有配置健康检查，状态中会明确列出；“容器已就绪”不等于公网域名、证书或全部业务已通过验证。
+
+`logs` 默认显示本实例各服务最近 80 行日志；只在主动运行此命令时输出。可以指定服务、行数，或持续查看新日志：
+
+```sh
+./dictionary logs backend --tail 120
+./dictionary --traefik logs website --follow
+./dictionary --traefik-standalone logs proxy --tail 80
+```
+
+持续查看时按 Ctrl+C 退出，不会停止服务。日志可能包含邮箱、重置链接或私有内容，分享前先检查并去除这些信息。不要用 `logs` 的输出作为可公开的诊断报告。
+
+| 状态 | 下一步 |
+| --- | --- |
+| `未创建容器` | 核对显示的项目名及模式；若尚未启动，使用相同模式执行 `start` |
+| `exited` | 查看退出码和对应服务日志；主动 `stop` 后出现此状态属于预期 |
+| `starting` | 初始化或迁移可能仍在进行，稍后再次运行 `status`；持续不变时查看日志 |
+| `unhealthy` | 查看该服务日志，按具体错误处理；健康检查失败不一定会触发容器重启 |
+| 提示项目已用于其他安装目录 | 到提示的原目录操作，避免读取另一套词典的状态或日志；已有数据实例不要随意改项目名 |
+
+这两个诊断命令只读取现有容器，不启动、重建或删除服务；即使站点 JSON 损坏，也能查看容器状态及错误日志。仍须有可解析的 `.env` 和 Compose 配置。若启动时导出了 `DICTIONARY_SUBNET`，诊断时保留该变量。使用 CLI 三种模式之外的自定义 `-p` / `-f` 组合时，继续沿用自己的完整 Compose 命令；[备份指南](backup.md)提供各模式的组合说明。
 
 ## 资料包
 
