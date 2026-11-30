@@ -1,6 +1,6 @@
 # Web与Uni-App前端配置
 
-两个前端使用同一份公开站点JSON。普通Compose部署只需修改根目录的 `config/site.json`，再按原模式重启实例；无需手工运行本页的生成器，也无需改源码或重新编译。部署入口在应用启动前生成 `window.__DICTIONARY_CONFIG__`：Web读取 `/site-config.js`，H5读取 `/mobile/site-config.js`；H5固定放在 `/mobile/`。浏览器重新加载后使用新的运行时配置。公开配置不能放凭据。
+两个前端使用同一份公开站点 JSON。Compose 部署可在修改 `config/site.json` 后按[应用站点配置](../../docs/install.md#应用站点配置)复用已有镜像。网页容器启动时生成 `window.__DICTIONARY_CONFIG__`，Web 读取 `/site-config.js`，H5 读取 `/mobile/site-config.js`。浏览器重新加载后使用新配置。公开配置不能放凭据。
 
 ## 普通部署者配置什么
 
