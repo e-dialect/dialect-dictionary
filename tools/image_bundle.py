@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tarfile
@@ -51,6 +51,11 @@ def verify_archive(path, images):
         names = {member.name for member in members}
         if len(names) != len(members):
             raise ValueError('镜像归档包含重复文件名。')
+        for member in members:
+            name = member.name.rstrip('/') if member.isdir() else member.name
+            normalized = PurePosixPath(name)
+            if normalized.is_absolute() or '..' in normalized.parts or str(normalized) != name:
+                raise ValueError('镜像归档包含非规范路径。')
         def read(name):
             member = archive.getmember(name)
             if not member.isfile() or member.size > 4 * 1024 * 1024:
@@ -162,21 +167,25 @@ def save_bundle(directory, backend, website):
     # ordinary error or Ctrl+C. Only publish complete, validated files.
     with tempfile.TemporaryDirectory(prefix='.' + directory.name + '.partial-', dir=directory.parent) as temporary:
         staging = Path(temporary)
-        archive = staging / 'images.tar'
-        ids = sorted({item['id'] for item in images.values()})
-        subprocess.run(['docker', 'image', 'save', '--output', str(archive), *ids], check=True)
-        verify_archive(archive, images)
+        archives = {}
+        # One native save per image: some Docker versions emit an incomplete
+        # OCI index when multiple untagged image IDs are saved together.
+        for service, image in images.items():
+            archive = staging / (service + '.tar')
+            subprocess.run(['docker', 'image', 'save', '--output', str(archive), image['id']], check=True)
+            verify_archive(archive, {service: image})
+            archives[service] = {'file': archive.name, 'sha256': file_hash(archive), 'bytes': archive.stat().st_size}
         record = {
-            'schemaVersion': 1,
+            'schemaVersion': 2,
             'createdAt': datetime.now(timezone.utc).isoformat(),
             'images': images,
-            'archive': {'file': 'images.tar', 'sha256': file_hash(archive), 'bytes': archive.stat().st_size},
+            'archives': archives,
         }
         (staging / 'images.json').write_text(json.dumps(record, ensure_ascii=False, indent=2) + '\n')
         directory.mkdir(mode=0o700, parents=False, exist_ok=False)
         published = []
         try:
-            for name in ('images.tar', 'images.json'):
+            for name in ('backend.tar', 'website.tar', 'images.json'):
                 target = directory / name
                 # The exclusive new directory is ours; rename also works on
                 # removable filesystems (for example exFAT) without hard links.
@@ -194,20 +203,23 @@ def check_bundle(directory):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError('镜像包路径必须是普通目录。')
     record = json.loads(regular_file(directory / 'images.json').read_text())
-    if record.get('schemaVersion') != 1 or set(record.get('images', {})) != set(SERVICES):
+    if record.get('schemaVersion') != 2 or set(record.get('images', {})) != set(SERVICES):
         raise ValueError('镜像包清单格式不受支持。')
     for item in record['images'].values():
         if not IMAGE_ID.fullmatch(item.get('id', '')) or item.get('platform') not in PLATFORMS:
             raise ValueError('镜像 ID 或平台无效。')
     if len({item['platform'] for item in record['images'].values()}) != 1:
         raise ValueError('后端和网站镜像平台不一致。')
-    description = record['archive']
-    if description['file'] != 'images.tar':
-        raise ValueError('镜像归档文件名无效。')
-    archive = regular_file(directory / 'images.tar')
-    if archive.stat().st_size != description['bytes'] or file_hash(archive) != description['sha256']:
-        raise ValueError('镜像归档大小或 SHA-256 校验失败，请重新复制可信来源的镜像包。')
-    record['resolvedReferences'] = verify_archive(archive, record['images'])
+    if set(record['archives']) != set(SERVICES):
+        raise ValueError('镜像归档清单不完整。')
+    record['resolvedReferences'] = {}
+    for service, description in record['archives'].items():
+        if description['file'] != service + '.tar':
+            raise ValueError('镜像归档文件名无效。')
+        archive = regular_file(directory / description['file'])
+        if archive.stat().st_size != description['bytes'] or file_hash(archive) != description['sha256']:
+            raise ValueError('镜像归档大小或 SHA-256 校验失败，请重新复制可信来源的镜像包。')
+        record['resolvedReferences'].update(verify_archive(archive, {service: record['images'][service]}))
     return record
 
 
@@ -218,7 +230,8 @@ def load_bundle(directory):
     expected = record['images']['backend']['platform']
     if platform != expected:
         raise ValueError(f'目标 Docker 平台 {platform} 与镜像 {expected} 不同；请在目标平台重新构建，不自动启用模拟运行。')
-    subprocess.run(['docker', 'image', 'load', '--input', str(directory / 'images.tar')], check=True)
+    for service in SERVICES:
+        subprocess.run(['docker', 'image', 'load', '--input', str(directory / (service + '.tar'))], check=True)
     runtime = {}
     for service, item in record['images'].items():
         candidates = record['resolvedReferences'][service]

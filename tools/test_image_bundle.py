@@ -16,28 +16,29 @@ SPEC.loader.exec_module(bundle)
 
 def fixture(directory, platform='linux/amd64', tags=None):
     os_name, architecture = platform.split('/')
-    config = json.dumps({'os': os_name, 'architecture': architecture}).encode()
-    image_id = 'sha256:' + hashlib.sha256(config).hexdigest()
-    images = {name: {'id': image_id, 'platform': platform} for name in bundle.SERVICES}
-    archive = directory / 'images.tar'
-    with tarfile.open(archive, 'w') as tar:
-        for name, content in {
-            'manifest.json': json.dumps([{'Config': 'config.json', 'RepoTags': tags, 'Layers': []}]).encode(),
-            'config.json': config,
-        }.items():
-            member = tarfile.TarInfo(name)
-            member.size = len(content)
-            tar.addfile(member, io.BytesIO(content))
-    record = {'schemaVersion': 1, 'images': images, 'archive': {
-        'file': 'images.tar', 'bytes': archive.stat().st_size, 'sha256': bundle.file_hash(archive),
-    }}
+    images, archives = {}, {}
+    for service in bundle.SERVICES:
+        config = json.dumps({'os': os_name, 'architecture': architecture, 'role': service}).encode()
+        image_id = 'sha256:' + hashlib.sha256(config).hexdigest()
+        images[service] = {'id': image_id, 'platform': platform}
+        archive = directory / (service + '.tar')
+        with tarfile.open(archive, 'w') as tar:
+            for name, content in {
+                'manifest.json': json.dumps([{'Config': 'config.json', 'RepoTags': tags, 'Layers': []}]).encode(),
+                'config.json': config,
+            }.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                tar.addfile(member, io.BytesIO(content))
+        archives[service] = {'file': archive.name, 'bytes': archive.stat().st_size, 'sha256': bundle.file_hash(archive)}
+    record = {'schemaVersion': 2, 'images': images, 'archives': archives}
     (directory / 'images.json').write_text(json.dumps(record))
     return record
 
 
 def add_oci(directory, annotation=None, platform='linux/amd64', wrong_digest=False):
     os_name, architecture = platform.split('/')
-    config = json.dumps({'os': os_name, 'architecture': architecture}).encode()
+    config = json.dumps({'os': os_name, 'architecture': architecture, 'role': 'backend'}).encode()
     entries = {}
     def descriptor(content, media_type):
         digest = hashlib.sha256(content).hexdigest()
@@ -52,15 +53,15 @@ def add_oci(directory, annotation=None, platform='linux/amd64', wrong_digest=Fal
         entries['blobs/sha256/' + image['digest'][7:]] = b'{}'
     nested = descriptor(json.dumps({'schemaVersion': 2, 'manifests': [image]}).encode(), 'application/vnd.oci.image.index.v1+json')
     entries['index.json'] = json.dumps({'schemaVersion': 2, 'manifests': [nested]}).encode()
-    archive = directory / 'images.tar'
+    archive = directory / 'backend.tar'
     with tarfile.open(archive, 'a') as tar:
         for name, content in entries.items():
             member = tarfile.TarInfo(name)
             member.size = len(content)
             tar.addfile(member, io.BytesIO(content))
     record = json.loads((directory / 'images.json').read_text())
-    record['archive']['bytes'] = archive.stat().st_size
-    record['archive']['sha256'] = bundle.file_hash(archive)
+    record['archives']['backend']['bytes'] = archive.stat().st_size
+    record['archives']['backend']['sha256'] = bundle.file_hash(archive)
     (directory / 'images.json').write_text(json.dumps(record))
     return image, nested
 
@@ -76,8 +77,8 @@ class ImageBundleTests(unittest.TestCase):
     def test_check_without_docker_and_reject_changed_bytes(self):
         fixture(self.directory)
         with patch.object(bundle, 'docker', side_effect=AssertionError('check must stay offline')):
-            self.assertEqual(bundle.check_bundle(self.directory)['schemaVersion'], 1)
-        with (self.directory / 'images.tar').open('r+b') as stream:
+            self.assertEqual(bundle.check_bundle(self.directory)['schemaVersion'], 2)
+        with (self.directory / 'website.tar').open('r+b') as stream:
             stream.seek(600)
             stream.write(b'changed')
         with patch.object(bundle.subprocess, 'run') as run:
@@ -98,11 +99,15 @@ class ImageBundleTests(unittest.TestCase):
         def docker(*args):
             if args[0] == 'info':
                 return 'linux/x86_64'
-            self.assertEqual(args, ('image', 'inspect', image['id']))
-            return json.dumps([{'Id': image['id'], 'Os': 'linux', 'Architecture': 'amd64'}])
+            self.assertEqual(args[:2], ('image', 'inspect'))
+            self.assertIn(args[2], [value['id'] for value in record['images'].values()])
+            return json.dumps([{'Id': args[2], 'Os': 'linux', 'Architecture': 'amd64'}])
         with patch.object(bundle, 'docker', side_effect=docker), patch.object(bundle.subprocess, 'run') as run, patch('sys.stdout', new_callable=io.StringIO) as output:
             bundle.load_bundle(self.directory)
-            run.assert_called_once_with(['docker', 'image', 'load', '--input', str(self.directory / 'images.tar')], check=True)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                ['docker', 'image', 'load', '--input', str(self.directory / (service + '.tar'))]
+                for service in bundle.SERVICES
+            ])
             self.assertIn('export BACKEND_IMAGE=' + image['id'], output.getvalue())
             self.assertIn('./dictionary start --no-build --pull never', output.getvalue())
 
@@ -125,8 +130,8 @@ class ImageBundleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bundle.load_bundle(self.directory)
             fixture(self.directory)
-            (self.directory / 'images.tar').rename(self.directory / 'elsewhere.tar')
-            (self.directory / 'images.tar').symlink_to('elsewhere.tar')
+            (self.directory / 'backend.tar').rename(self.directory / 'elsewhere.tar')
+            (self.directory / 'backend.tar').symlink_to('elsewhere.tar')
             with self.assertRaises(ValueError):
                 bundle.load_bundle(self.directory)
             run.assert_not_called()
@@ -171,13 +176,12 @@ class ImageBundleTests(unittest.TestCase):
         image, index = add_oci(self.directory)
         for reference in (image['digest'], index['digest']):
             saved = json.loads((self.directory / 'images.json').read_text())
-            for value in saved['images'].values():
-                value['id'] = reference
+            saved['images']['backend']['id'] = reference
             (self.directory / 'images.json').write_text(json.dumps(saved))
             checked = bundle.check_bundle(self.directory)
             self.assertIn(record['images']['backend']['id'], checked['resolvedReferences']['backend'])
         def inspect(reference):
-            if reference != image['digest']:
+            if reference not in (image['digest'], record['images']['website']['id']):
                 raise bundle.subprocess.CalledProcessError(1, ['docker', 'image', 'inspect', reference])
             return {'id': reference, 'platform': 'linux/amd64'}
         with patch.object(bundle, 'docker', return_value='linux/amd64'), patch.object(bundle, 'inspect_image', side_effect=inspect), patch.object(bundle.subprocess, 'run'), patch('sys.stdout', new_callable=io.StringIO) as output:
@@ -187,7 +191,7 @@ class ImageBundleTests(unittest.TestCase):
     def test_duplicate_members_and_missing_layers_are_rejected_before_load(self):
         for duplicate in (True, False):
             fixture(self.directory)
-            archive = self.directory / 'images.tar'
+            archive = self.directory / 'backend.tar'
             with tarfile.open(archive, 'a') as tar:
                 content = b'[]' if duplicate else json.dumps([{
                     'Config': 'config.json', 'RepoTags': [], 'Layers': ['missing-layer.tar']
@@ -204,12 +208,27 @@ class ImageBundleTests(unittest.TestCase):
                         member = tarfile.TarInfo(name); member.size = len(payload)
                         tar.addfile(member, io.BytesIO(payload))
             record = json.loads((self.directory / 'images.json').read_text())
-            record['archive'].update(bytes=archive.stat().st_size, sha256=bundle.file_hash(archive))
+            record['archives']['backend'].update(bytes=archive.stat().st_size, sha256=bundle.file_hash(archive))
             (self.directory / 'images.json').write_text(json.dumps(record))
             with patch.object(bundle.subprocess, 'run') as run:
                 with self.assertRaises((ValueError, KeyError)):
                     bundle.load_bundle(self.directory)
                 run.assert_not_called()
+
+    def test_path_alias_is_rejected_before_load(self):
+        fixture(self.directory)
+        archive = self.directory / 'backend.tar'
+        with tarfile.open(archive, 'a') as tar:
+            content = b'[]'
+            member = tarfile.TarInfo('./manifest.json'); member.size = len(content)
+            tar.addfile(member, io.BytesIO(content))
+        record = json.loads((self.directory / 'images.json').read_text())
+        record['archives']['backend'].update(bytes=archive.stat().st_size, sha256=bundle.file_hash(archive))
+        (self.directory / 'images.json').write_text(json.dumps(record))
+        with patch.object(bundle.subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, '非规范路径'):
+                bundle.load_bundle(self.directory)
+            run.assert_not_called()
 
     def test_failed_save_and_interrupt_cleanup_allow_same_destination_retry(self):
         metadata = {'id': 'sha256:' + '0' * 64, 'platform': 'linux/amd64'}
