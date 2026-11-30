@@ -208,11 +208,12 @@ def main():
     if sys.argv[1:2] == ['init']:
         initialize(sys.argv[2:])
         return
-    parser = argparse.ArgumentParser(description='词典：初始化、启动、资料包预览/导入、输入法词库导出和日常管理。')
+    parser = argparse.ArgumentParser(description='词典：初始化、启动、资料包预览/导入、输入法词库导出和日常管理。',
+                                     epilog='check 仅校验配置；status 查看运行状态；logs [服务名] [--tail 行数] [--follow] 查看日志。')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--traefik', action='store_true', help='复用已有Traefik')
     modes.add_argument('--traefik-standalone', action='store_true', help='仅新服务器：显式运行独立Traefik，详见docs/traefik.md')
-    parser.add_argument('action', choices=['init', 'version', 'check', 'start', 'stop', 'preview', 'import', 'export-ime', 'manage'])
+    parser.add_argument('action', choices=['init', 'version', 'check', 'status', 'logs', 'start', 'stop', 'preview', 'import', 'export-ime', 'manage'])
     args, rest = parser.parse_known_args()
     os.chdir(ROOT)
     use_proxy = args.traefik or args.traefik_standalone
@@ -243,6 +244,10 @@ def main():
     if args.traefik_standalone: compose += ['-f', 'ops/compose/traefik-standalone.yaml']
     if os.environ.get('DICTIONARY_SUBNET'): compose += ['-f', 'ops/compose/network.yaml']
     config = json.loads(subprocess.check_output(compose + ['config', '--format', 'json'], text=True))
+    if args.action in ('status', 'logs'):
+        from tools.runtime_diagnostics import diagnose
+        mode = ' --traefik-standalone' if args.traefik_standalone else (' --traefik' if args.traefik else '')
+        raise SystemExit(diagnose(args.action, rest, compose, config, ROOT, './dictionary' + mode))
     project = config['name']
     volume = config['volumes']['dictionary-data']['name']
     website = config['services']['website']

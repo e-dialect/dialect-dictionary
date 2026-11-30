@@ -67,7 +67,7 @@ cat VERSION
 
 ```sh
 ./dictionary start
-docker compose ps
+./dictionary status
 curl --fail http://localhost:18080/healthz
 ```
 
@@ -80,11 +80,21 @@ curl --fail http://localhost:18080/healthz
 
 停止保留数据；第二条适用于已有所需本地镜像。另一台主机没有镜像时用普通 `./dictionary start` 从源码构建。镜像平台必须与主机匹配；可变的 `latest` 标签不能证明是同一版本，搬家时记录镜像 ID 和平台。
 
+## 应用站点配置
+
+词典已经运行，只改站名、方言或来源说明时，可以复用当前部署的后端和网页镜像。先确认 `BACKEND_IMAGE`、`WEBSITE_IMAGE` 在本机仍指向这次部署的版本。保存站点 JSON 后，在原安装目录执行：
+
+```sh
+./dictionary start --no-build --pull never --force-recreate --no-deps backend website
+```
+
+已有 Traefik 的实例在 `start` 前加 `--traefik`，独立代理实例加 `--traefik-standalone`。这个命令会短暂中断词典访问，只重新创建两个应用容器，保留原数据卷。后端重新读取配置，网页容器重新生成 Web 和 H5 使用的配置脚本。看到启动成功后，分别刷新电脑网页与手机网页，核对新站名。若只保存 JSON 就刷新，正在运行的容器仍可能提供旧配置。
+
 ## 遇到问题
 
 - **Docker 无法连接**：先确认 Docker 服务已启动。
 - **端口占用**：修改 `.env` 的 `HTTP_PORT`，同步 JSON 中两个访问地址，再启动。
-- **网站未就绪**：运行 `docker compose ps` 和 `docker compose logs --tail=80 backend website`，检查构建、迁移或配置错误。日志可能含邮箱和重置链接，分享前先去除私有信息。
+- **网站未就绪**：运行 `./dictionary status` 查看服务状态，再用 `./dictionary logs` 定位迁移或配置错误。使用代理时，两条命令都带与启动相同的模式参数；示例见[排错指南](troubleshooting.md#安装与启动)。日志可能含邮箱和重置链接，分享前先去除私有信息。
 - **网络地址池耗尽**：检查主机与 Docker 路由，请管理员确认一个未占用且不重叠的私有 CIDR，然后在同一终端导出 `DICTIONARY_SUBNET`（例如 `export DICTIONARY_SUBNET=10.253.23.0/24`，这个值只是示例，不能未经检查照抄）。再运行 `./dictionary start --no-build --pull never`，复用此次已完成的镜像。CLI 会加入 `ops/compose/network.yaml`；仅写入 `.env` 不能让当前 CLI 选择该覆盖文件。后续操作在该终端保留此变量；不要清理其他项目的网络。
 - **管理账号**：运行 `./dictionary manage createsuperuser`，按提示设置自己的账号和密码。真实邮件、微信登录、云存储需另配服务；默认邮件输出到容器日志。
 
