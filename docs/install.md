@@ -78,7 +78,7 @@ curl --fail http://localhost:18080/healthz
 ./dictionary start --no-build --pull never
 ```
 
-停止保留数据；第二条适用于已有所需本地镜像。另一台主机没有镜像时用普通 `./dictionary start` 从源码构建。镜像平台必须与主机匹配；可变的 `latest` 标签不能证明是同一版本，搬家时记录镜像 ID 和平台。
+停止保留数据；第二条适用于已有所需本地镜像。另一台同架构主机可按[镜像复用指南](images.md)导入已经验证的后端和网站镜像，再按工具输出的完整 image ID 启动，省去依赖下载和前端编译。没有可复用镜像时用普通 `./dictionary start` 从源码构建。镜像平台必须与主机匹配；可变的 `latest` 标签不能证明是同一版本，搬家时记录镜像 ID 和平台。
 
 ## 应用站点配置
 
