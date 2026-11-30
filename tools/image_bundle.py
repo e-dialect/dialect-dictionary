@@ -178,7 +178,9 @@ def save_bundle(directory, backend, website):
         try:
             for name in ('images.tar', 'images.json'):
                 target = directory / name
-                os.link(staging / name, target)  # Same filesystem; never replace an existing file.
+                # The exclusive new directory is ours; rename also works on
+                # removable filesystems (for example exFAT) without hard links.
+                os.rename(staging / name, target)
                 published.append(target)
         except BaseException:
             for target in published:
