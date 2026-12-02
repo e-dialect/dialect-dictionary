@@ -24,7 +24,7 @@
       <a-descriptions-item label="上次登陆时间">
         {{ user.login_time }}
       </a-descriptions-item>
-      <a-descriptions-item label="乡镇">
+      <a-descriptions-item v-if="$featureEnabled('geography')" label="乡镇">
         {{ user.county }}-{{ user.town }}
       </a-descriptions-item>
       <a-descriptions-item label="称号">

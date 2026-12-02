@@ -37,7 +37,7 @@
             </a-input>
           </a-form-item>
 
-          <a-form-item label="乡镇">
+          <a-form-item v-if="$featureEnabled('geography')" label="乡镇">
             <AreaCascader :county.sync="user.county" :disabled="!editing" :town.sync="user.town"/>
           </a-form-item>
 
@@ -55,7 +55,7 @@
             </div>
           </a-form-item>
 
-          <a-form-item label="微信">
+          <a-form-item v-if="$featureEnabled('wechat')" label="微信">
             <a-button
               v-if="user.wechat"
               icon="wechat"
@@ -344,13 +344,10 @@ export default {
      * @returns {number} 资料完成度百分比
      */
     percent () {
-      let now = 3.0
-      if (this.user.nickname !== '') now += 1
-      if (this.user.birthday !== '') now += 1
-      if (this.user.telephone !== '') now += 1
-      if (this.user.county !== '') now += 1
-      if (this.user.town !== '') now += 1
-      return now * 100 / 8
+      const fields = ['nickname', 'birthday', 'telephone']
+      if (this.$featureEnabled('geography')) fields.push('county', 'town')
+      const filled = fields.filter(field => this.user[field]).length
+      return Math.round((3 + filled) * 100 / (3 + fields.length))
     },
 
     currentUsername () {

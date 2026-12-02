@@ -28,7 +28,7 @@
       style="padding: 10px 0 20px;"
       type="flex"
     >
-      <a-col v-for="item in toolList.filter(tool => routeEnabled(tool.routerName))" :key="item.id" :span="21/toolList.length">
+      <a-col v-for="item in visibleTools" :key="item.routerName" class="home-shortcut">
         <a-card hoverable>
           <template v-slot:cover>
             <a-button style="width: 100%; padding: 24px 8px; height: auto" @click="$router.push({name:item.routerName})">{{ item.label }}</a-button>
@@ -47,29 +47,20 @@ export default {
     return {
       searchContent: '',
       toolList: [
-        {
-          id: 1,
-          label: '音序查词',
-          routerName: 'Dictionary',
-          disabled: false
-        },
-        {
-          id: 2,
-          label: '快速录制',
-          routerName: 'QuickRecording',
-          disabled: false
-        },
-        {
-          id: 3,
-          label: '条件查字',
-          routerName: 'Conditions',
-          disabled: false
-        }
+        { label: '词单学习', routerName: 'WordList' },
+        { label: '文章', routerName: 'Articles' },
+        { label: '音序查词', routerName: 'Dictionary' },
+        { label: '条件查字', routerName: 'Conditions' },
+        { label: '快速录制', routerName: 'QuickRecording' }
       ]
     }
   },
+  computed: {
+    visibleTools () {
+      return this.toolList.filter(tool => routeEnabled(tool.routerName))
+    }
+  },
   methods: {
-    routeEnabled,
     search (content) {
       content = content.trim()
       if (!content) {
@@ -97,6 +88,10 @@ export default {
 }
 </script>
 <style>
+.home-shortcut {
+  flex: 1 1 120px;
+  margin: 4px;
+}
 .select-word {
   background: #fff;
   position: fixed;

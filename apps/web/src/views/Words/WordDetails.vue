@@ -1,6 +1,11 @@
 <template>
-  <a-spin :delay="500" :spinning="spinning">
-    <a-card style="padding:32px">
+  <div>
+    <a-spin v-if="loading" tip="正在加载词条…" />
+    <div v-else-if="loadFailed" role="alert">
+      词条加载失败，请检查网络后重试。
+      <a-button @click="getWordDetails">重新加载</a-button>
+    </div>
+    <a-card v-else-if="word" style="padding:32px">
 
       <template v-slot:title>
         <h1 style="padding-left:32px; color: rgb(26,26,73); font-size:250%">
@@ -12,7 +17,7 @@
         <span style="font-size: 100%;padding-left: 30px">
           {{ word.standard_pinyin }}
         </span>
-        <span style="font-size: 100%;color: rgb(155,155,155);padding-left: 18px">
+        <span v-if="word.standard_ipa" style="font-size: 100%;color: rgb(155,155,155);padding-left: 18px">
           / {{ word.standard_ipa }}/
         </span>
         <PlayWordSoundButton :url="word.source" :pinyin="word.standard_pinyin" :ipa="word.standard_ipa" :word-id="word.id"/>
@@ -24,10 +29,10 @@
             <a-button icon="edit" size="small"> 编辑词条</a-button>
           </router-link>
         </a-row>
-        <a-row style="padding-top: 16px">
-          创建者:
-          <router-link :to="{name:'UserDetails',params:{id:word.contributor.id.toString()}}">
-            {{ word.contributor.nickname }}
+        <a-row v-if="entryUser" style="padding-top: 16px">
+          {{ word.provenance ? '导入者' : '创建者' }}：
+          <router-link :to="{name:'UserDetails',params:{id:String(entryUser.id)}}">
+            {{ entryUser.nickname }}
           </router-link>
         </a-row>
 
@@ -63,8 +68,13 @@
         </router-link>
       </div>
 
-      <!--百科-->
-      <div v-if="word.annotation" style="padding-top:32px">
+      <section v-if="word.provenance" style="padding-top:32px">
+        <h2>资料出处</h2>
+        <p>资料包：{{ word.provenance.package_id }} · {{ word.provenance.external_id }}</p>
+        <p v-if="word.provenance.source">资料来源：{{ word.provenance.source }}</p>
+        <p v-if="word.provenance.license">使用许可：{{ word.provenance.license }}</p>
+      </section>
+      <div v-if="showAnnotation" style="padding-top:32px">
         <a-tag color="rgb(179, 7, 30,0.7)"> 附注</a-tag>
         <a-row justify="center" type="flex">
           <a-col :span="22">
@@ -91,7 +101,11 @@
       </div>
       <a-row justify="center" type="flex">
         <a-col :span="22">
-          <a-table
+          <div v-if="recordingsFailed" role="alert">
+            录音列表加载失败。
+            <a-button @click="loadRecordings">重新加载录音</a-button>
+          </div>
+          <a-table v-else :loading="recordingsLoading"
             :columns="columns.filter(column => $featureEnabled('geography') || !['county', 'town'].includes(column.key))"
             :data-source="pronunciation"
             :pagination="{ simple: true}"
@@ -127,12 +141,10 @@
         访问量:{{ word.views }}
       </p>
     </a-card>
-  </a-spin>
+  </div>
 </template>
 
 <script>
-import siteConfig from '@/config/site'
-
 import axios from 'axios'
 import ArticleList from '../../components/Articles/ArticleList'
 import Recording from '../../components/Pronunciation/Recording'
@@ -155,7 +167,11 @@ export default {
   },
   data () {
     return {
-      spinning: false,
+      loading: true,
+      loadFailed: false,
+      recordingsLoading: false,
+      recordingsFailed: false,
+      requestVersion: 0,
       visible: false,
       form: {
         item: '',
@@ -165,21 +181,7 @@ export default {
         county: '',
         town: ''
       },
-      word: {
-        id: 0,
-        word: '例子',
-        definition: '这仅仅是一个样例',
-        contributor: {
-          nickname: '用户昵称',
-          avatar: siteConfig.logo,
-          id: 0
-        },
-        annotation: '',
-        mandarin: [],
-        related_words: [],
-        related_articles: [],
-        views: 100
-      },
+      word: null,
       columns: [
         {
           title: '贡献者',
@@ -218,63 +220,71 @@ export default {
           align: 'center'
         }
       ],
-      standard_pronunciation: null,
-      pronunciation: [
-        // {
-        //   key: 1,
-        //   pronunciation: {
-        //     id: 19,
-        //     word_id: 16,
-        //     word_word: '阿尾哥',
-        //     source: '',
-        //     ipa: 'ap1 puai13 ko533',
-        //     pinyin: 'a1 bue3 go1',
-        //     contributor: 5,
-        //     county: '涵江',
-        //     town: '国欢',
-        //     visibility: true
-        //   },
-        //   contributor: {
-        //     id: 5,
-        //     nickname: '这只是一个测试账号呢',
-        //     avatar: ''
-        //   }
-        // }
-      ]
+      pronunciation: []
     }
   },
-  created () {
-    this.getWordDetails()
+  computed: {
+    entryUser () {
+      return this.word.provenance?.importer || this.word.contributor
+    },
+    showAnnotation () {
+      const { annotation, provenance } = this.word
+      if (!annotation || !provenance) return Boolean(annotation)
+      const legacy = [
+        'Resource package: ' + provenance.package_id + '; external ID: ' + provenance.external_id,
+        'Source: ' + provenance.source,
+        'License: ' + provenance.license
+      ].join('\n')
+      return annotation !== legacy
+    }
   },
   watch: {
-    $route () {
-      this.getWordDetails()
-    }
+    id: { immediate: true, handler: 'getWordDetails' }
+  },
+  beforeDestroy () {
+    this.requestVersion++
   },
   methods: {
-    /**
-     * 获取当前这个词条的具体信息
-     */
     async getWordDetails () {
-      await getWordDetails(this.id).then(res => {
-        this.word = res.word
+      const version = ++this.requestVersion
+      this.loading = true
+      this.loadFailed = false
+      this.visible = false
+      this.word = null
+      this.pronunciation = []
+      try {
+        const { word } = await getWordDetails(this.id)
+        if (version !== this.requestVersion) return
+        this.word = word
         this.form = {
-          word: this.word.id,
-          item: this.word.word,
-          definition: this.word.definition,
-          pinyin: this.word.standard_pinyin,
-          ipa: this.word.standard_ipa
+          word: word.id,
+          item: word.word,
+          definition: word.definition,
+          pinyin: word.standard_pinyin,
+          ipa: word.standard_ipa
         }
-      }).catch(() => {
-        this.$message.destroy()
-        this.$router.replace({ name: 'NotFound' })
-      })
-      await axios.get('/pronunciation', { params: { word: this.id } }).then(res => {
-        this.pronunciation = res.data.pronunciation
-        this.pronunciation.forEach((item, index) => {
-          item.key = index
-        })
-      })
+        this.loadRecordings()
+      } catch (error) {
+        if (version !== this.requestVersion) return
+        if ([403, 404].includes(error.status)) this.$router.replace({ name: 'NotFound' })
+        else this.loadFailed = true
+      } finally {
+        if (version === this.requestVersion) this.loading = false
+      }
+    },
+    async loadRecordings () {
+      const version = this.requestVersion
+      this.recordingsFailed = false
+      this.recordingsLoading = true
+      try {
+        const res = await axios.get('/pronunciation', { params: { word: this.id } })
+        if (version !== this.requestVersion) return
+        this.pronunciation = res.data.pronunciation.map(item => ({ ...item, key: item.pronunciation.id }))
+      } catch {
+        if (version === this.requestVersion) this.recordingsFailed = true
+      } finally {
+        if (version === this.requestVersion) this.recordingsLoading = false
+      }
     },
     /**
      * 打开录音弹框
@@ -284,11 +294,10 @@ export default {
         this.$message.error('请先登录后再贡献录音哦~')
         return
       }
-      if (this.$store.getters.user.county !== '' && this.$store.getters.user.town !== '') {
-        this.form.county = this.$store.getters.user.county
-        this.form.town = this.$store.getters.user.town
-      } else {
-        this.$message.info('您还未设置账号的城乡地址，请尽快设置哦~')
+      if (this.$featureEnabled('geography')) {
+        const { county, town } = this.$store.getters.user
+        if (county && town) Object.assign(this.form, { county, town })
+        else this.$message.info('您还未设置账号的城乡地址，请尽快设置哦~')
       }
       this.visible = true
     }

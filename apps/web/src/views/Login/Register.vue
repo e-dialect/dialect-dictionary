@@ -2,7 +2,8 @@
   <div class="login">
     <a-row align="middle" justify="center" type="flex">
       <a-col>
-        <img :width="300" alt="logo" src="../../assets/blue.svg"/>
+        <img v-if="$site.logo" :width="300" :alt="$site.name" :src="$site.logo"/>
+        <h1 v-else>{{ $site.name }}</h1>
       </a-col>
     </a-row>
     <a-row align="middle" justify="center" style="padding-bottom:20px" type="flex">
