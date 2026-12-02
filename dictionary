@@ -245,23 +245,15 @@ def main():
     if sys.argv[1:2] == ['init']:
         initialize(sys.argv[2:])
         return
-    parser = argparse.ArgumentParser(description='词典：初始化、启动、资料包预览/导入、输入法词库导出和日常管理。',
+    # Keep import's local help while allowing proxy options on either side of the action.
+    action = next((arg for arg in sys.argv[1:] if not arg.startswith('-')), None)
+    parser = argparse.ArgumentParser(add_help=action != 'import', description='词典：初始化、启动、资料包预览/导入、输入法词库导出和日常管理。',
                                      epilog='check 仅校验配置；status 查看运行状态；logs [服务名] [--tail 行数] [--follow] 查看日志。')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--traefik', action='store_true', help='复用已有Traefik')
     modes.add_argument('--traefik-standalone', action='store_true', help='仅新服务器：显式运行独立Traefik，详见docs/traefik.md')
     parser.add_argument('action', choices=['init', 'version', 'check', 'status', 'logs', 'start', 'stop', 'preview', 'import', 'export-ime', 'manage'])
-    # Pass import's --help and flags to its own parser, including in proxy modes.
-    arguments = sys.argv[1:]
-    if arguments[:1] in (['--traefik'], ['--traefik-standalone']):
-        action_index = 1
-    else:
-        action_index = 0
-    if arguments[action_index:action_index + 1] == ['import']:
-        args = parser.parse_args(arguments[:action_index + 1])
-        rest = arguments[action_index + 1:]
-    else:
-        args, rest = parser.parse_known_args(arguments)
+    args, rest = parser.parse_known_args()
     os.chdir(ROOT)
     use_proxy = args.traefik or args.traefik_standalone
     if args.action == 'init':

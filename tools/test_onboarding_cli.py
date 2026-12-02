@@ -77,6 +77,16 @@ class OperatorPreflightTests(unittest.TestCase):
         self.assertIn('compose-diagnostic', result.stderr)
         self.assertTrue(self.marker.exists())
 
+    def test_import_accepts_proxy_mode_before_or_after_action(self):
+        for mode in ['traefik', 'traefik-standalone']:
+            args = ['import', str(self.root), '--importer', 'alice']
+            for command in [['--' + mode, *args], [*args, '--' + mode]]:
+                with self.subTest(command=command):
+                    result = self.invoke(*command)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('.env.' + mode + '.example', result.stderr)
+                    self.assertFalse(self.marker.exists())
+
     def test_import_help_errors_and_mount(self):
         package = self.root / '资料包'
         package.mkdir()
