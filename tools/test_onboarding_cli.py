@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import runpy
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +38,71 @@ class PreviewCliTests(unittest.TestCase):
             result = subprocess.run([sys.executable, str(target/'dictionary'), 'preview', str(target/'broken.zip')], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn('Traceback', result.stderr)
+
+class OperatorPreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        shutil.copyfile(ROOT / 'dictionary', self.root / 'dictionary')
+        (self.root / '.env').touch()
+        self.marker = self.root / 'docker-called'
+        docker = self.root / 'docker'
+        docker.write_text('#!/bin/sh\ntouch docker-called\necho compose-diagnostic >&2\nexit 1\n')
+        docker.chmod(0o700)
+        self.env = dict(PATH=str(self.root) + os.pathsep + os.environ['PATH'])
+
+    def invoke(self, *args):
+        return subprocess.run([sys.executable, str(self.root / 'dictionary'), *args],
+                              cwd=self.root, env=self.env, text=True, capture_output=True)
+
+    def test_proxy_validates_before_docker(self):
+        for mode in ['traefik', 'traefik-standalone']:
+            for action in ['check', 'status', 'logs', 'start']:
+                result = self.invoke('--' + mode, action)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('.env.' + mode + '.example', result.stderr)
+                self.assertFalse(self.marker.exists())
+            path = self.root / ('.env.' + mode)
+            template = (ROOT / (path.name + '.example')).read_text()
+            for key in ['DOMAIN', 'TRAEFIK_NETWORK'] + (['ACME_EMAIL'] if mode.endswith('standalone') else []):
+                path.write_text('\n'.join(line if not line.startswith(key + '=') else key + '='
+                                          for line in template.splitlines()))
+                result = self.invoke('--' + mode, 'status')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key, result.stderr)
+                self.assertFalse(self.marker.exists())
+        result = self.invoke('status')
+        self.assertIn('无法读取 Docker Compose 配置', result.stderr)
+        self.assertIn('compose-diagnostic', result.stderr)
+        self.assertTrue(self.marker.exists())
+
+    def test_import_help_errors_and_mount(self):
+        package = self.root / '资料包'
+        package.mkdir()
+        (self.root / 'link').symlink_to(package)
+        for help_flag in ['--help', '-h']:
+            result = self.invoke('--traefik', 'import', help_flag)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('已有用户', result.stdout)
+        for args in [[str(package)], [str(package), '--importer', ' '],
+                     [str(package), '--importer', 'alice', '--pubish'],
+                     ['missing', '--importer', 'alice'], ['link', '--importer', 'alice']]:
+            result = self.invoke('import', *args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('资料包路径', result.stderr)
+        self.assertFalse(self.marker.exists())
+        parse = runpy.run_path(str(ROOT / 'dictionary'))['import_arguments']
+        first = parse(['--importer', 'alice', str(package)])
+        self.assertEqual(first, parse([str(package), '--importer', 'alice']))
+        self.assertIn(str(package.resolve()) + ':/import-package:ro', first)
+        self.assertEqual(first[-4:], ['/import-package', '--apply', '--importer', 'alice'])
+        archive = self.root / 'sample.zip'
+        archive.touch()
+        publish = parse(['--publish', str(archive), '--importer', 'alice'])
+        self.assertIn(str(archive.resolve()) + ':/import-package.zip:ro', publish)
+        self.assertEqual(publish[-1], '--publish')
+
 
 class VersionCliTests(unittest.TestCase):
     def test_unpacked_source_never_inherits_parent_git_identity(self):
