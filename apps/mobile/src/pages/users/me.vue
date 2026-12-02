@@ -27,6 +27,13 @@
             @error="onAvatarError(avatar)"
           />
         </view>
+        <button
+          v-else
+          class="cu-btn line-blue"
+          @tap="toUserInfoPage"
+        >
+          编辑个人资料
+        </button>
         <view class="text">
           {{ nickname }}
         </view>
