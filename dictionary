@@ -155,23 +155,33 @@ def env_values(path):
     values.update({k: v for k, v in os.environ.items() if k in values})
     return values
 
-def validate_instance(site_path, traefik=False, standalone=False):
+def validate_proxy_environment(standalone):
+    path = ROOT / ('.env.traefik-standalone' if standalone else '.env.traefik')
+    if not path.is_file():
+        fail(f'请按 docs/traefik.md 将 {path.name}.example 复制为 {path.name} 并填写配置。')
+    edge = env_values(path)
+    domain = edge.get('DOMAIN', '')
+    if not re.fullmatch(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', domain):
+        fail('DOMAIN 必须是小写 ASCII 域名，不含端口或表达式。')
+    for key in ['TRAEFIK_NETWORK', 'TRAEFIK_ENTRYPOINT', 'TRAEFIK_CERTRESOLVER', 'TRAEFIK_ROUTER_NAME']:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', edge.get(key, '')):
+            fail('无效 Traefik 参数：' + key)
+    if standalone and edge['TRAEFIK_ENTRYPOINT'] == 'web':
+        fail('TRAEFIK_ENTRYPOINT 不能叫 web，该名保留给 HTTP 跳转和挑战。')
+    if standalone and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', edge.get('ACME_EMAIL', '')):
+        fail('请在 ACME_EMAIL 填写运营者自己的邮箱。')
+    return domain
+
+
+def validate_instance(site_path, domain=None):
     spec = importlib.util.spec_from_file_location('dictionary_public_config', ROOT / 'apps/backend/hinghwa-dict-backend/HinghwaDict/site_config.py')
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     try:
         config = module.load_config(site_path)
     except (OSError, ValueError) as error:
         fail(f'站点配置 {site_path}：{error}')
-    if traefik:
-        path = ROOT / ('.env.traefik-standalone' if standalone else '.env.traefik')
-        if not path.exists(): fail('请按 docs/traefik.md 复制 .env.traefik.example 并填写域名/已有Traefik网络。')
-        edge = env_values(path); domain = edge.get('DOMAIN', '')
-        if not re.fullmatch(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', domain): fail('DOMAIN必须是小写ASCII域名，不含端口或表达式。')
-        for key in ['TRAEFIK_NETWORK', 'TRAEFIK_ENTRYPOINT', 'TRAEFIK_CERTRESOLVER', 'TRAEFIK_ROUTER_NAME']:
-            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', edge.get(key, '')): fail('无效Traefik参数：' + key)
+    if domain:
         if config['webUrl'].rstrip('/') != 'https://' + domain or config['mobileUrl'].rstrip('/') != 'https://' + domain + '/mobile': fail(f'{site_path} 的 webUrl/mobileUrl 必须与 DOMAIN 的 HTTPS 地址一致。')
-        if standalone and edge.get('TRAEFIK_ENTRYPOINT') == 'web': fail('独立Traefik的HTTPS入口不能叫web，该名保留给HTTP跳转和挑战。')
-        if standalone and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', edge.get('ACME_EMAIL', '')): fail('独立Traefik需要运营者自己的ACME_EMAIL；配置校验不会申请证书。')
         if config['apiBase'] not in ['/api', 'https://' + domain + '/api']: fail(f'{site_path} 的 apiBase 必须使用同域 /api 端点。')
     return config
 
@@ -203,12 +213,41 @@ def show_access_urls(compose, site, proxy):
     print('手机端：' + mobile_url.rstrip('/') + '/')
 
 
+def import_arguments(arguments):
+    class ImportParser(argparse.ArgumentParser):
+        def error(self, message):
+            super().error('请检查资料包路径、必填的 --importer 用户名与可选的 --publish。' + message)
+
+    parser = ImportParser(
+        prog='./dictionary import', allow_abbrev=False,
+        usage='%(prog)s 资料包路径 --importer 已有用户名 [--publish]',
+        description='导入资料目录或 ZIP 文件，默认仅导入为私有词条。',
+    )
+    parser.add_argument('package', type=Path, metavar='资料包路径', help='本地资料目录或 ZIP 文件')
+    parser.add_argument('--importer', required=True, type=init_text, metavar='已有用户名', help='负责此次导入的已有用户')
+    parser.add_argument('--publish', action='store_true', help='按资料包公开授权发布词条')
+    options = parser.parse_args(arguments)
+    path = options.package
+    if path.is_symlink() or not (path.is_file() or path.is_dir()):
+        parser.error('资料包须为已存在的普通文件或目录，不能是符号链接。')
+    path = path.resolve()
+    if ':' in str(path):
+        parser.error('Docker 挂载路径不能包含冒号。')
+    destination = '/import-package.zip' if path.is_file() else '/import-package'
+    return ['run', '--rm', '--no-deps', '--entrypoint', 'python', '-v',
+            f'{path}:{destination}:ro', 'backend', '/app/manage-command.py',
+            'import_resource_package', destination, '--apply', '--importer', options.importer
+            ] + (['--publish'] if options.publish else [])
+
+
 def main():
     # Keep init's help and argument validation local to its configuration options.
     if sys.argv[1:2] == ['init']:
         initialize(sys.argv[2:])
         return
-    parser = argparse.ArgumentParser(description='词典：初始化、启动、资料包预览/导入、输入法词库导出和日常管理。',
+    # Keep import's local help while allowing proxy options on either side of the action.
+    action = next((arg for arg in sys.argv[1:] if not arg.startswith('-')), None)
+    parser = argparse.ArgumentParser(add_help=action != 'import', description='词典：初始化、启动、资料包预览/导入、输入法词库导出和日常管理。',
                                      epilog='check 仅校验配置；status 查看运行状态；logs [服务名] [--tail 行数] [--follow] 查看日志。')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--traefik', action='store_true', help='复用已有Traefik')
@@ -236,6 +275,8 @@ def main():
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         if plan.get('errors'): raise SystemExit(1)
         return
+    if args.action == 'import':
+        import_command = import_arguments(rest)
     if not (ROOT / '.env').is_file(): fail('请先执行 ./dictionary init')
     compose = ['docker', 'compose', '--env-file', '.env']
     if use_proxy: compose += ['--env-file', '.env.traefik-standalone' if args.traefik_standalone else '.env.traefik']
@@ -243,7 +284,13 @@ def main():
     if use_proxy: compose += ['-f', 'ops/compose/traefik.yaml']
     if args.traefik_standalone: compose += ['-f', 'ops/compose/traefik-standalone.yaml']
     if os.environ.get('DICTIONARY_SUBNET'): compose += ['-f', 'ops/compose/network.yaml']
-    config = json.loads(subprocess.check_output(compose + ['config', '--format', 'json'], text=True))
+    domain = validate_proxy_environment(args.traefik_standalone) if use_proxy and args.action != 'stop' else None
+    try:
+        result = subprocess.run(compose + ['config', '--format', 'json'], capture_output=True, text=True, check=True)
+        config = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        detail = getattr(error, 'stderr', '') or ''
+        fail('无法读取 Docker Compose 配置，请检查 Docker 安装、Compose 版本与环境文件。' + ('\n' + detail.strip() if detail else ''))
     if args.action in ('status', 'logs'):
         from tools.runtime_diagnostics import diagnose
         mode = ' --traefik-standalone' if args.traefik_standalone else (' --traefik' if args.traefik else '')
@@ -253,7 +300,7 @@ def main():
     website = config['services']['website']
     site_path = next(mount['source'] for mount in website['volumes'] if mount['target'] == '/config/site.json')
     if args.action != 'stop':
-        site = validate_instance(site_path, use_proxy, args.traefik_standalone)
+        site = validate_instance(site_path, domain)
     if args.action in ('start', 'check', 'stop'):
         print(f'项目：{project}  安装目录：{ROOT}  数据卷：{volume}', flush=True)
         if not use_proxy and args.action != 'stop':
@@ -312,14 +359,8 @@ def main():
         if option.authorization_statement: command += ['--authorization-statement', option.authorization_statement]
     elif args.action == 'manage':
         command = compose + ['run', '--rm', '--no-deps', '--entrypoint', 'python', 'backend', '/app/manage-command.py'] + rest
-    else:
-        if not rest: fail('用法：./dictionary import 资料包路径 --importer 已有用户名 [--publish]')
-        path = Path(rest[0])
-        if path.is_symlink(): fail('资料包根不能是符号链接。')
-        path = path.resolve(strict=True)
-        if ':' in str(path): fail('Docker挂载路径不能包含冒号。')
-        destination = '/import-package.zip' if path.is_file() else '/import-package'
-        command = compose + ['run', '--rm', '--no-deps', '--entrypoint', 'python', '-v', str(path) + ':' + destination + ':ro', 'backend', '/app/manage-command.py', 'import_resource_package', destination, '--apply'] + rest[1:]
+    elif args.action == 'import':
+        command = compose + import_command
     subprocess.run(command, check=True)
     if args.action == 'start':
         show_access_urls(compose, site, use_proxy)
