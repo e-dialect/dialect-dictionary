@@ -24,6 +24,14 @@ export function toSearchPage() {
   });
 }
 
+export function hasFeedbackChannel() {
+  const { feedback } = siteConfig;
+  if (!featureEnabled('legacyLinks') || !feedback) return false;
+  const platform = uni.getSystemInfoSync().uniPlatform;
+  return (platform === 'web' && /^https?:\/\//.test(feedback.webUrl))
+    || (platform === 'mp-weixin' && Boolean(feedback.miniProgramAppId && feedback.productId));
+}
+
 /** Open the explicitly configured deployment feedback channel. */
 export function toTuxiaochaoPage() {
   const { feedback } = siteConfig;
@@ -32,19 +40,19 @@ export function toTuxiaochaoPage() {
     content: '本实例未配置外部反馈渠道，请联系本词典运营者。',
     showCancel: false,
   });
-  if (!featureEnabled('legacyLinks') || !feedback) {
+  if (!hasFeedbackChannel()) {
     unavailable();
     return;
   }
   const platform = uni.getSystemInfoSync().uniPlatform;
-  if (platform === 'web' && feedback.webUrl && /^https?:\/\//.test(feedback.webUrl)) {
+  if (platform === 'web') {
     // #ifdef H5
     window.location.assign(feedback.webUrl);
     // #endif
     return;
   }
   // #ifdef MP-WEIXIN
-  if (platform === 'mp-weixin' && feedback.miniProgramAppId && feedback.productId) {
+  if (platform === 'mp-weixin') {
     const options = {
       appId: feedback.miniProgramAppId,
       extraData: { id: feedback.productId },

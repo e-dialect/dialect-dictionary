@@ -251,14 +251,15 @@ export default {
     },
     async loadWord() {
       if (this.loading || this.invalidId) return;
-      this.authRequired = !this.isLoggedIn();
-      if (this.authRequired) return;
+      this.authRequired = false;
       this.loading = true;
       this.loadError = '';
       this.capabilityAllowed = false;
       try {
         this.capabilityAllowed = await checkWordApplications();
-        if (!this.capabilityAllowed || this.loaded) return;
+        if (!this.capabilityAllowed) return;
+        this.authRequired = !this.isLoggedIn();
+        if (this.authRequired || this.loaded) return;
         const source = this.id ? await getWordDetails(this.id) : {};
         this.draft = createWordApplicationDraft(source);
         this.loaded = true;

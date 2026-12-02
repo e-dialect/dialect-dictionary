@@ -5,21 +5,35 @@
       scroll-y
     >
       <image
+        v-if="logoUrl"
         class="bg-image"
         mode="aspectFill"
-        :src="$site.logo"
+        :src="logoUrl"
+        @error="logoFailed = true"
       />
-      <view class="bg-info">
+      <view
+        class="bg-info"
+        :class="{ 'compact-profile': !logoUrl }"
+      >
         <view
+          v-if="avatarUrl(avatar)"
           class="avatar"
           @tap="toUserInfoPage"
         >
           <image
-            :src="avatar || $site.logo"
+            :src="avatarUrl(avatar)"
             class="cu-avatar round"
             mode="aspectFill"
+            @error="onAvatarError(avatar)"
           />
         </view>
+        <button
+          v-else
+          class="cu-btn line-blue"
+          @tap="toUserInfoPage"
+        >
+          编辑个人资料
+        </button>
         <view class="text">
           {{ nickname }}
         </view>
@@ -196,6 +210,7 @@
 </template>
 
 <script>
+import siteLogo from '@/utils/siteLogo';
 import { toIndexPage, toTuxiaochaoPage } from '@/routers';
 import {
   bindingWechat as bindingWechatService,
@@ -213,6 +228,7 @@ import { toMailsPage } from '@/routers/mail';
 
 const app = getApp();
 export default {
+  mixins: [siteLogo],
   data() {
     return {
       id: '',
@@ -337,6 +353,16 @@ export default {
   flex-direction: column;
   justify-content: center;
   align-items: center;
+}
+
+.bg-info.compact-profile {
+  height: auto;
+  padding: 12rpx;
+}
+
+.bg-info.compact-profile .text {
+  position: static;
+  color: #263543;
 }
 
 .bg-info .avatar {

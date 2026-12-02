@@ -13,7 +13,7 @@
         <view class="welcome-card shadow -gray">
           <view class="home-heading padding solid-bottom">
             <image
-              v-if="logoUrl && !logoFailed"
+              v-if="logoUrl"
               class="home-logo"
               :src="logoUrl"
               mode="aspectFit"
@@ -107,6 +107,7 @@
 </template>
 
 <script>
+import siteLogo from '@/utils/siteLogo';
 import { getAnnouncements, getWordOfTheDay } from '@/services/website';
 import { toSearchPage } from '@/routers';
 import { toWordPage } from '@/routers/word';
@@ -115,10 +116,10 @@ import { toLoginPage } from '@/routers/login';
 import { toMailsPage } from '@/routers/mail';
 
 export default {
+  mixins: [siteLogo],
   data() {
     return {
       hasLogin: false,
-      logoFailed: false,
       word: {
         word: '',
         definition: '',
@@ -127,15 +128,6 @@ export default {
       triggered: false,
       announcements: [],
     };
-  },
-  computed: {
-    logoUrl() {
-      const logo = this.$site.logo;
-      // #ifdef H5
-      if (logo && logo.startsWith('/')) return new URL(logo, window.location.origin).href;
-      // #endif
-      return logo;
-    },
   },
   options: {
     addGlobalClass: true,

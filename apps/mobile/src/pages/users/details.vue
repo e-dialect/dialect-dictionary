@@ -13,16 +13,25 @@
       @scrolltolower="loadMoreArticles"
     >
       <image
+        v-if="logoUrl"
         class="bg-image"
-        :src="$site.logo"
+        :src="logoUrl"
         mode="aspectFill"
+        @error="logoFailed = true"
       />
-      <view class="bg-info">
-        <view class="avatar">
+      <view
+        class="bg-info"
+        :class="{ 'compact-profile': !logoUrl }"
+      >
+        <view
+          v-if="avatarUrl(userInfo.user.avatar)"
+          class="avatar"
+        >
           <image
             class="cu-avatar round"
-            :src="userInfo.user.avatar || $site.logo"
+            :src="avatarUrl(userInfo.user.avatar)"
             mode="aspectFill"
+            @error="onAvatarError(userInfo.user.avatar)"
           />
         </view>
       </view>
@@ -98,6 +107,7 @@
 </template>
 
 <script>
+import siteLogo from '@/utils/siteLogo';
 import { getUserInfo } from '@/services/user';
 import { getArticles } from '@/services/article';
 import { toPronunciationsPage, toUserWordsPage } from '@/routers/user';
@@ -108,6 +118,7 @@ export default {
   components: {
     ArticleList,
   },
+  mixins: [siteLogo],
   data() {
     return {
       id: 0,
@@ -230,6 +241,16 @@ export default {
   flex-direction: column;
   justify-content: center;
   align-items: center;
+}
+
+.bg-info.compact-profile {
+  height: auto;
+  padding: 12rpx;
+}
+
+.bg-info.compact-profile .text {
+  position: static;
+  color: #263543;
 }
 
 .bg-info .avatar {

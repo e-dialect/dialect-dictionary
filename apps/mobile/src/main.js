@@ -21,6 +21,11 @@ export function createApp() {
   app.mixin(share);
   // UniApp keeps previous pages mounted when navigating forward.
   app.mixin({
+    // #ifdef H5
+    onReady() {
+      uni.setNavigationBarTitle({ title: siteConfig.name });
+    },
+    // #endif
     onHide() { stopAudio(); },
     onUnload() { stopAudio(); },
   });

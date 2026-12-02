@@ -42,7 +42,7 @@
     <!--标题栏：发音-->
     <view class="padding solid-bottom flex align-center">
       <view class="flex-twice">
-        <view>
+        <view v-if="word.standard_pinyin">
           <text
             class="text-bold text-xl"
             space="ensp"
@@ -50,13 +50,8 @@
           >
             {{ word.standard_pinyin }}
           </text>
-          <WordPronunciationButton
-            v-if="!word.source"
-            :pinyin="word.standard_pinyin"
-            :word-id="id"
-          />
         </view>
-        <view>
+        <view v-if="word.standard_ipa">
           <text
             class="text-grey text-xl"
             space="ensp"
@@ -64,12 +59,13 @@
           >
             /{{ word.standard_ipa }}/
           </text>
-          <WordPronunciationButton
-            :ipa="word.standard_ipa"
-            :source="word.source"
-            :word-id="id"
-          />
         </view>
+        <WordPronunciationButton
+          :source="word.source"
+          :ipa="word.standard_ipa"
+          :pinyin="word.standard_pinyin"
+          :word-id="id"
+        />
       </view>
       <view class="flex-sub">
         <button
@@ -221,7 +217,7 @@
         <view class="margin-bottom-sm">内容有误或想补充？提交申请，由管理员审核更新。</view>
         <button class="cu-btn bg-blue margin-right-sm" @tap="toWordEditPage(id)">纠错申请</button>
         <button class="cu-btn line-blue" @tap="toWordEditPage(0)">贡献新词</button>
-        <view class="margin-top-sm">
+        <view v-if="hasFeedbackChannel" class="margin-top-sm">
           也可以
           <text class="text-blue cuIcon-link" @tap="toTuxiaochaoPage()">反馈</text>
           给管理员。
@@ -234,13 +230,12 @@
 
 <script>
 import { getWordDetails } from '@/services/word';
-import { toLoginPage } from '@/routers/login';
 import { playAudio } from '@/utils/audio';
 import { getPronunciations } from '@/services/pronunciation';
 import { toUploadPronunciationPage, toWordPage, toWordPronunciations } from '@/routers/word';
 import { toUserPage } from '@/routers/user';
 import { defaultMessage } from '@/services/shareMessages';
-import { toSearchPage, toTuxiaochaoPage } from '@/routers';
+import { toSearchPage, toTuxiaochaoPage, hasFeedbackChannel } from '@/routers';
 import { toArticlePage } from '@/routers/article';
 import { setClipboard } from '@/utils/clipboard';
 import MarkdownViewer from '@/components/MarkdownViewer.vue';
@@ -260,6 +255,7 @@ export default {
   },
 
   computed: {
+    hasFeedbackChannel,
     showAnnotation() {
       const { annotation, provenance } = this.word;
       if (!annotation || !provenance) return Boolean(annotation);
@@ -332,11 +328,6 @@ export default {
     toArticlePage,
     toTuxiaochaoPage,
     toWordEditPage(wordId) {
-      if (!uni.getStorageSync('token') || !uni.getStorageSync('id')) {
-        uni.showToast({ title: '请先登录后提交申请', icon: 'none' });
-        toLoginPage();
-        return;
-      }
       uni.navigateTo({ url: `/pages/words/edit?id=${wordId}` });
     },
     copyExample(example) {

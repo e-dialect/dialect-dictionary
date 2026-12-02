@@ -15,26 +15,29 @@
         <view>
           <view class="title flex">
             <view
-              :class="rankingStatus === 0 ? 'w_after' : 'w_active'"
-              @click="rankingTabs(0);changeRank(7)"
+              :class="days === 7 ? 'w_after' : 'w_active'"
+              @click="changeRank(7)"
             >
               周榜
             </view>
             <view
-              :class="rankingStatus === 1 ? 'w_after' : 'w_active'"
-              @click="rankingTabs(1);changeRank(30)"
+              :class="days === 30 ? 'w_after' : 'w_active'"
+              @click="changeRank(30)"
             >
               月榜
             </view>
             <view
-              :class="rankingStatus === 2 ? 'w_after' : 'w_active'"
-              @click="rankingTabs(2);changeRank(0)"
+              :class="days === 0 ? 'w_after' : 'w_active'"
+              @click="changeRank(0)"
             >
               总榜
             </view>
           </view>
           <view style="height: 100%;margin-bottom: 30upx">
-            <view class="padding-xs flex text-center text-lg text-bold shadow-warp margin-bottom">
+            <view
+              v-if="me"
+              class="padding-xs flex text-center text-lg text-bold shadow-warp margin-bottom"
+            >
               <view class="flex flex-sub flex-direction solid-right">
                 <view class="margin-sm text-black">
                   <text class="cuIcon-rankfill" />
@@ -55,6 +58,25 @@
               </view>
             </view>
             <view
+              v-if="loading"
+              class="padding"
+            >
+              正在加载榜单…
+            </view>
+            <view
+              v-else-if="loadFailed"
+              class="padding"
+            >
+              榜单加载失败，请检查网络后重试。
+              <button
+                class="cu-btn margin-left-sm"
+                @tap="changeRank(days)"
+              >
+                重新加载
+              </button>
+            </view>
+            <view
+              v-else
               class="bg-cyan solid card -gray margin-xs"
               style="border-radius: 35upx"
             >
@@ -141,25 +163,36 @@ export default {
       toUserPage,
       menu: ['排名', '用户', '语音数'],
       rankList: [],
-      me: [],
-      rankingStatus: 0, // 标记榜单选中
-      rankingCurrent: 0, // 标记榜单切换
+      me: null,
+      days: 7,
+      loading: true,
+      loadFailed: false,
+      requestVersion: 0,
     };
   },
-  onLoad() {
-    this.changeRank(7);
+  onShow() {
+    this.changeRank(this.days);
   },
   methods: {
-    changeRank(day) {
-      getPronunciationRanking(day).then(async (res) => {
+    async changeRank(day) {
+      this.days = day;
+      this.loading = true;
+      this.loadFailed = false;
+      this.me = null;
+      this.requestVersion += 1;
+      const version = this.requestVersion;
+      try {
+        const res = await getPronunciationRanking(day);
+        if (version !== this.requestVersion) return;
         this.rankList = res.ranking;
-        this.me = res.me;
-      });
-    },
-
-    rankingTabs(index) {
-      this.rankingStatus = index;
-      this.rankingCurrent = index;
+        if (uni.getStorageSync('token') && res.me?.rank > 0 && res.me.amount != null) {
+          this.me = res.me;
+        }
+      } catch {
+        if (version === this.requestVersion) this.loadFailed = true;
+      } finally {
+        if (version === this.requestVersion) this.loading = false;
+      }
     },
   },
 };

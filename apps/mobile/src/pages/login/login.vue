@@ -1,10 +1,14 @@
 <template>
   <view>
     <cu-custom title="登录" />
-    <view class="logo">
+    <view
+      v-if="logoUrl"
+      class="logo"
+    >
       <image
-        :src="logo"
+        :src="logoUrl"
         mode="widthFix"
+        @error="logoFailed = true"
       />
     </view>
     <form @submit="login">
@@ -33,7 +37,10 @@
         </button>
       </view>
       <!-- #ifdef MP-WEIXIN -->
-      <view v-if="$featureEnabled('wechat')" class="flex justify-center">
+      <view
+        v-if="$featureEnabled('wechat')"
+        class="flex justify-center"
+      >
         <button
           class="cu-btn round bg-gradual-blue shadow text-df margin-top"
           style="width: 65vw"
@@ -76,19 +83,19 @@
 </template>
 
 <script>
-import siteConfig from '@/config/site';
+import siteLogo from '@/utils/siteLogo';
 import { mpLogin, normalLogin } from '@/services/login';
 import { toForgetPage, toRegisterPage, toWechatRegisterPage } from '@/routers/login';
 import CuCustom from '@/colorui/components/cu-custom.vue';
 
 export default {
   components: { CuCustom },
+  mixins: [siteLogo],
   data() {
     return {
       toForgetPage,
       toRegisterPage,
       toWechatRegisterPage,
-      logo: siteConfig.logo,
     };
   },
   methods: {

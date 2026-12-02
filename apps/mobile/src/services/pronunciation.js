@@ -93,5 +93,5 @@ export async function getPronunciationDetails(id) {
  * @returns {Promise<*>}
  */
 export async function getPronunciationRanking(day) {
-  return request.get('/pronunciation/ranking', { days: day });
+  return request.get('/pronunciation/ranking', { days: day }, { background: true });
 }
