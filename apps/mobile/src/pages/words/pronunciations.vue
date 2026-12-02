@@ -13,8 +13,11 @@
       style="height: 100vh"
       @scrolltolower="loadMorePronunciations"
     >
-      <uni-card :title="word.word">
-        <view>
+      <uni-card
+        v-if="word"
+        :title="word.word"
+      >
+        <view v-if="word.standard_pinyin">
           <text
             class="text-bold text-xl"
             space="ensp"
@@ -22,13 +25,8 @@
           >
             {{ word.standard_pinyin }}
           </text>
-          <WordPronunciationButton
-            v-if="!word.source"
-            :pinyin="word.standard_pinyin"
-            :word-id="id"
-          />
         </view>
-        <view>
+        <view v-if="word.standard_ipa">
           <text
             class="text-grey text-xl"
             space="ensp"
@@ -36,12 +34,13 @@
           >
             /{{ word.standard_ipa }}/
           </text>
-          <WordPronunciationButton
-            :ipa="word.standard_ipa"
-            :source="word.source"
-            :word-id="id"
-          />
         </view>
+        <WordPronunciationButton
+          :source="word.source"
+          :ipa="word.standard_ipa"
+          :pinyin="word.standard_pinyin"
+          :word-id="id"
+        />
       </uni-card>
       <uni-card>
         <view
@@ -55,7 +54,10 @@
                 <text class="text-bold">
                   {{ item.pronunciation.pinyin }}
                 </text>
-                <text class="text-grey">
+                <text
+                  v-if="item.pronunciation.ipa"
+                  class="text-grey"
+                >
                   {{ ` /${item.pronunciation.ipa}/ ` }}
                 </text>
                 <text
@@ -126,18 +128,7 @@ export default {
       pageSize: 8,
       order: 0,
       pronunciation: [],
-      word: {
-        id: 0,
-        word: '',
-        contributor: {
-          nickname: '',
-          avatar: '',
-          id: 0,
-        },
-        standard_ipa: '',
-        standard_pinyin: '',
-        source: '',
-      },
+      word: null,
       status: 'more',
       total: 0,
     };

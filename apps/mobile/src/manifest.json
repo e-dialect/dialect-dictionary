@@ -1,7 +1,7 @@
 {
-  "name": "海岚词典",
+  "name": "方言词典",
   "appid": "",
-  "description": "闽南语在线词典",
+  "description": "可配置的在线方言词典",
   "versionName": "2.1.5",
   "versionCode": 20231002,
   "transformPx": false,
@@ -102,7 +102,7 @@
     "sdkConfigs": {
       "maps": {}
     },
-    "title": "海岚词典",
+    "title": "方言词典",
     "router": {
       "mode": "history",
       "base": "/mobile/"
