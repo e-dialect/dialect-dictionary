@@ -69,7 +69,7 @@ export default {
         localStorage.setItem('login_time', Date.now().toString())
         await this.$store.dispatch('userLogin', res.data.id)
         this.$message.success('登录成功')
-        if (!this.$store.getters.user.county) {
+        if (this.$featureEnabled('geography') && !this.$store.getters.user.county) {
           this.$message.warning('为了便于后续使用，请设置自己的所在乡镇~')
         }
         this.$router.push({ name: 'Home' })

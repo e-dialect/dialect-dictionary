@@ -5,8 +5,9 @@
       <h2>快速录音</h2>
       <h5>
         为批量录音加速再加速（此功能需要先行登录）
-        <br>
-        已经从用户资料中获取默认的县区和乡镇信息，实际情况请修改在文本框中~
+        <template v-if="$featureEnabled('geography')">
+          <br>
+          已经从用户资料中获取默认的县区和乡镇信息，实际情况请修改在文本框中~
         <br>
         发音人乡镇
         <AreaCascader
@@ -14,6 +15,7 @@
           :town.sync="form.town"
           style="width: 200px;margin:5px"
         />
+        </template>
       </h5>
         <a-row>
           <router-link :to="{name:'RankList'}">
@@ -28,7 +30,12 @@
     </recording>
     <a-row justify="center" type="flex">
       <a-col :span="22">
-        <a-table
+        <div v-if="loadFailed" role="alert">
+          词条列表加载失败。
+          <a-button @click="getCurrentPage(current)">重新加载</a-button>
+        </div>
+        <a-table v-else
+          :locale="{ emptyText: '暂无可录制的词条' }"
           :columns="columns"
           :data-source="recordList"
           :loading="{spinning: tableLoading, delay: 500}"
@@ -67,20 +74,12 @@ export default {
   },
   data () {
     return {
-      recordList: [
-        // {
-        //   word: 0,
-        //   item: 'item',
-        //   pinyin: 'pinyin',
-        //   ipa: 'ipa',
-        //   definition: 'definition',
-        //   count: 0,
-        //   key: 0
-        // }
-      ],
+      recordList: [],
       toRecord: -1,
-      total: 6000,
-      defaultCurrent: Math.ceil(Math.random() * 300),
+      total: 0,
+      current: 1,
+      loadFailed: false,
+      requestVersion: 0,
       tableLoading: true,
       form: {
         word: 0,
@@ -141,20 +140,11 @@ export default {
   computed: {
     pagination () {
       return {
-        onChange: async page => {
-          await this.getCurrentPage(page)
-          axios.get('/record', {
-            params: {
-              pageSize: this.pagination.pageSize,
-              page: page + 1
-            },
-            cache: true
-          })
-        },
+        onChange: this.getCurrentPage,
         pageSize: 20,
         simple: true,
         total: this.total,
-        defaultCurrent: this.defaultCurrent
+        current: this.current
       }
     }
   },
@@ -166,34 +156,27 @@ export default {
     } else {
       this.$message.warning('没有登录将无法录音！')
     }
-    await this.getCurrentPage(this.defaultCurrent)
-    axios.get('/record', {
-      params: {
-        pageSize: this.pagination.pageSize,
-        page: this.defaultCurrent + 1
-      },
-      cache: true
-    })
+    await this.getCurrentPage(1)
   },
   methods: {
     async getCurrentPage (page) {
+      const version = ++this.requestVersion
+      this.current = page
       this.tableLoading = true
-      await axios.get('/record', {
-        params: {
-          pageSize: this.pagination.pageSize,
-          page: page
-          // TODO: keyword: this.searchText
-        },
-        cache: true
-      }).then(res => {
-        this.recordList = res.data.records
-        this.recordList.forEach((record, index) => {
-          record.key = index
+      this.loadFailed = false
+      try {
+        const res = await axios.get('/record', {
+          params: { pageSize: this.pagination.pageSize, page },
+          cache: true
         })
+        if (version !== this.requestVersion) return
+        this.recordList = res.data.records.map((record, key) => ({ ...record, key }))
         this.total = res.data.total.item
-      }).finally(() => {
-        this.tableLoading = false
-      })
+      } catch {
+        if (version === this.requestVersion) this.loadFailed = true
+      } finally {
+        if (version === this.requestVersion) this.tableLoading = false
+      }
     }
   },
   watch: {

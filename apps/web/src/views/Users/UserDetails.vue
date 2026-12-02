@@ -42,10 +42,10 @@
         <a-descriptions-item label="电话">
           {{ user.telephone }}
         </a-descriptions-item>
-        <a-descriptions-item label="县区">
+        <a-descriptions-item v-if="$featureEnabled('geography')" label="县区">
           {{ user.county }}
         </a-descriptions-item>
-        <a-descriptions-item label="乡镇">
+        <a-descriptions-item v-if="$featureEnabled('geography')" label="乡镇">
           {{ user.town }}
         </a-descriptions-item>
       </a-descriptions>

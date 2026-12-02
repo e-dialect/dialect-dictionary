@@ -71,7 +71,7 @@ axios.interceptors.response.use(function (response) {
     return Promise.resolve(error.message)
   }
   // 对响应错误做点什么
-  switch (error.response.status) {
+  switch (error.response?.status) {
     case 401: {
       message.error('权限错误！你无权进行该操作！')
       break
