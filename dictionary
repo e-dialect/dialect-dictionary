@@ -298,6 +298,12 @@ def main():
     modes.add_argument('--traefik-standalone', action='store_true', help='仅新服务器：显式运行独立Traefik，详见docs/traefik.md')
     parser.add_argument('action', choices=['init', 'version', 'check', 'status', 'logs', 'start', 'stop', 'preview', 'import', 'export-ime', 'manage', 'verify-backup'])
     args, rest = parser.parse_known_args()
+    if args.action == 'check' and rest:
+        parser.error(
+            '无法识别的配置检查参数 ' + ' '.join(rest) + '。'
+            '本机用 ./dictionary check。'
+            '代理部署用 ./dictionary --traefik check 或 ./dictionary --traefik-standalone check。'
+        )
     if args.action == 'verify-backup':
         parser.error('离线检查不使用代理参数，请直接执行 ./dictionary verify-backup 快照.tar.gz')
     os.chdir(ROOT)

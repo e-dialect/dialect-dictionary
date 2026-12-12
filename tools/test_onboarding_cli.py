@@ -56,6 +56,21 @@ class OperatorPreflightTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(self.root / 'dictionary'), *args],
                               cwd=self.root, env=self.env, text=True, capture_output=True)
 
+    def test_check_rejects_extra_arguments_before_docker(self):
+        for command, extra in [
+            (('check', '--treafik'), '--treafik'),
+            (('--treafik', 'check'), '--treafik'),
+            (('check', 'config/site.json'), 'config/site.json'),
+        ]:
+            with self.subTest(command=command):
+                result = self.invoke(*command)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(extra, result.stderr)
+                self.assertIn('./dictionary check', result.stderr)
+                self.assertIn('./dictionary --traefik check', result.stderr)
+                self.assertIn('./dictionary --traefik-standalone check', result.stderr)
+        self.assertFalse(self.marker.exists())
+
     def test_proxy_validates_before_docker(self):
         for mode in ['traefik', 'traefik-standalone']:
             for action in ['check', 'status', 'logs', 'start']:
