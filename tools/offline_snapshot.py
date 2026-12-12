@@ -4,7 +4,8 @@ No import, production connection, credential generation, or permission grants.
 Snapshots contain private data and keys; never upload them as source deliveries.
 """
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
+import gzip
 import hashlib
 import json
 import os
@@ -15,14 +16,21 @@ import tempfile
 
 
 def file_hash(path):
-    digest = hashlib.sha256()
     with path.open("rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
+        return hash_stream(source)
+
+
+def hash_stream(source):
+    digest = hashlib.sha256()
+    for block in iter(lambda: source.read(1024 * 1024), b""):
+        digest.update(block)
     return digest.hexdigest()
 
 
 def check_db(path):
+    # SQLite can treat a zero-length file as a healthy new database.
+    if path.stat().st_size == 0:
+        raise ValueError("SQLite database is empty")
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("SQLite integrity check failed")
@@ -101,26 +109,36 @@ def backup(data, config, release, output, *, site=None, policy=None, allow_missi
     print(json.dumps({"backup": output.name, "sha256": file_hash(output), "files": len(entries), "effectiveConfig": effective}))
 
 
-def restore(archive_path, target):
-    if target.exists() or target.is_symlink():
-        raise ValueError("Restore target must not exist; existing data is never overwritten")
-    with tarfile.open(archive_path, "r:gz") as archive:
+@contextmanager
+def checked_snapshot(source):
+    """Check the same member set and checksums for preflight and restore."""
+    with gzip.GzipFile(fileobj=source, mode="rb") as payload, tarfile.open(fileobj=payload, mode="r:") as archive:
         by_name = {}
-        for member in archive.getmembers():
+        actual = {}
+        manifest = None
+        for member in archive:
             path = PurePosixPath(member.name)
-            if not member.isfile() or path.is_absolute() or ".." in path.parts or member.name in by_name or str(path) != member.name:
+            if not member.isfile() or member.size < 0 or path.is_absolute() or ".." in path.parts or member.name in by_name or str(path) != member.name:
                 raise ValueError("Unsafe/duplicate snapshot member")
             if not (member.name in {"SNAPSHOT.json", "RELEASE.json"} or member.name.startswith(("data/", "config/"))):
                 raise ValueError("Unexpected snapshot path")
             by_name[member.name] = member
-        metadata = by_name.get("SNAPSHOT.json")
-        if metadata is None or metadata.size > 8 * 1024 * 1024:
-            raise ValueError("Missing or oversized snapshot inventory")
-        manifest = json.load(archive.extractfile(metadata))
-        if manifest.get("schemaVersion") not in (1, 2) or not isinstance(manifest.get("files"), dict):
+            with archive.extractfile(member) as stream:
+                if member.name == "SNAPSHOT.json":
+                    if member.size > 8 * 1024 * 1024:
+                        raise ValueError("Oversized snapshot inventory")
+                    manifest = json.load(stream)
+                else:
+                    actual[member.name] = (member.size, hash_stream(stream))
+        # A tar reader can stop at a zero block without checking the gzip trailer.
+        while payload.read(1024 * 1024):
+            pass
+        if not isinstance(manifest, dict) or type(manifest.get("schemaVersion")) is not int or manifest["schemaVersion"] not in (1, 2) or not isinstance(manifest.get("files"), dict):
             raise ValueError("Unsupported snapshot schema")
-        if set(by_name) != set(manifest["files"]) | {"SNAPSHOT.json"}:
+        if set(actual) != set(manifest["files"]):
             raise ValueError("Snapshot inventory mismatch")
+        if any(parent.as_posix() in by_name for name in by_name for parent in PurePosixPath(name).parents):
+            raise ValueError("Unsafe snapshot file/directory conflict")
         if not {"data/dictionary.sqlite3", "RELEASE.json"}.issubset(manifest["files"]):
             raise ValueError("Incomplete snapshot")
         effective = None
@@ -130,13 +148,37 @@ def restore(archive_path, target):
             if manifest.get("effectiveConfig") != effective or effective["site"] not in by_name:
                 raise ValueError("Incomplete effective configuration")
         for name, expected in manifest["files"].items():
-            member = by_name[name]
-            digest = hashlib.sha256()
-            with archive.extractfile(member) as source:
-                for block in iter(lambda: source.read(1024 * 1024), b""):
-                    digest.update(block)
-            if member.size != expected["bytes"] or digest.hexdigest() != expected["sha256"]:
+            if (not isinstance(expected, dict) or type(expected.get("bytes")) is not int
+                    or actual[name] != (expected["bytes"], expected.get("sha256"))):
                 raise ValueError("Snapshot checksum mismatch: " + name)
+        yield archive, by_name, manifest, effective
+
+
+def verify_backup(archive_path, expected_sha256=None):
+    """Offline check. Only the database is materialized, inside a private scratch directory."""
+    if archive_path.is_symlink() or not archive_path.is_file():
+        raise ValueError("Expected a regular snapshot file")
+    with archive_path.open("rb") as source:
+        digest = hash_stream(source)
+        if expected_sha256 is not None and digest != expected_sha256.lower():
+            raise ValueError("Snapshot SHA256 mismatch")
+        source.seek(0)
+        with checked_snapshot(source) as (archive, members, manifest, effective):
+            with tempfile.TemporaryDirectory(prefix="dictionary-check-") as temporary:
+                database = Path(temporary) / "dictionary.sqlite3"
+                with private_file(database) as target, archive.extractfile(members["data/dictionary.sqlite3"]) as db:
+                    for block in iter(lambda: db.read(1024 * 1024), b""):
+                        target.write(block)
+                check_db(database)
+    return {"status": "ok", "schemaVersion": manifest["schemaVersion"], "files": len(manifest["files"]),
+            "sha256": digest, "externalChecksumVerified": expected_sha256 is not None,
+            "integrity": "ok", "foreignKeys": "ok", "effectiveConfig": effective}
+
+
+def restore(archive_path, target):
+    if target.exists() or target.is_symlink():
+        raise ValueError("Restore target must not exist; existing data is never overwritten")
+    with archive_path.open("rb") as snapshot, checked_snapshot(snapshot) as (archive, by_name, manifest, effective):
         target.mkdir(parents=True, mode=0o700)
         for name, member in by_name.items():
             path = target / name

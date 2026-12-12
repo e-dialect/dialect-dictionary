@@ -62,7 +62,10 @@ def main():
     files = {path.relative_to(ROOT).as_posix(): path.read_bytes() for path in paths}
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     timestamp = int(subprocess.check_output(["git", "show", "-s", "--format=%ct", "HEAD"], cwd=ROOT))
-    release = {"version": (ROOT / "VERSION").read_text().strip(), "sourceCommit": commit, "sourceDirty": dirty,
+    version = (ROOT / "VERSION").read_text().strip()
+    if not re.fullmatch(r"[0-9][A-Za-z0-9.+-]*", version):
+        raise SystemExit("VERSION must be a single release identifier")
+    release = {"version": version, "sourceCommit": commit, "sourceDirty": dirty,
                "delivery": "source-only; online dependency/base-image fetch required for a new build",
                "excludedUnlicensedCode": sorted(LICENSE_EXCLUSIONS),
                "validatedLocalImages": json.loads((ROOT / "ops/docker/validated-images.json").read_text()),
@@ -71,7 +74,7 @@ def main():
     files["RELEASE.json"] = (json.dumps(release, ensure_ascii=False, indent=2) + "\n").encode()
     manifest = {"schemaVersion": 1, "files": [{"path": name, "sha256": hashlib.sha256(content).hexdigest(), "bytes": len(content)} for name, content in sorted(files.items())]}
     files["MANIFEST.json"] = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
-    output = OUTPUT / "dialect-dictionary-kt2-source.tar.gz"
+    output = OUTPUT / f"dialect-dictionary-{version}-source.tar.gz"
     with output.open("wb") as stream, gzip.GzipFile(filename="", mode="wb", fileobj=stream, mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w") as archive:
             for name, content in sorted(files.items()):

@@ -240,20 +240,66 @@ def import_arguments(arguments):
             ] + (['--publish'] if options.publish else [])
 
 
+def verify_backup_command(arguments):
+    import gzip
+    import tarfile
+    import zlib
+    from tools.offline_snapshot import verify_backup
+
+    parser = argparse.ArgumentParser(
+        prog='./dictionary verify-backup', allow_abbrev=False,
+        description='离线检查私有快照的文件清单、SQLite 完整性与外键。不启动服务，不恢复到实例。',
+    )
+    parser.add_argument('archive', type=Path, metavar='快照.tar.gz', help='本机备份文件，不是源码包或资料 ZIP')
+    parser.add_argument('--sha256', metavar='原始摘要', help='与备份时另存的 64 位 SHA256 比对')
+    options = parser.parse_args(arguments)
+    if options.sha256 is not None and not re.fullmatch('[0-9a-fA-F]{64}', options.sha256):
+        parser.error('--sha256 请填入备份时保存的 64 位十六进制摘要。')
+    try:
+        report = verify_backup(options.archive, options.sha256)
+    except (gzip.BadGzipFile, EOFError, tarfile.TarError, zlib.error):
+        fail('快照压缩包损坏或不完整。请保留原件，重新复制后再核验。')
+    except OSError:
+        fail('无法读取快照或创建临时数据库，请检查文件权限与本机临时空间。')
+    except sqlite3.Error:
+        fail('快照内的 SQLite 数据库无法读取。请勿切换实例，检查原库后重新备份。')
+    except (ValueError, RecursionError) as error:
+        if str(error) == 'Expected a regular snapshot file':
+            fail('找不到快照或不是普通文件。请直接指定 .tar.gz 文件，不使用符号链接。')
+        if str(error) == 'Snapshot SHA256 mismatch':
+            fail('SHA256 与备份回执不符。请核对文件和回执是否匹配，暂勿恢复。')
+        if str(error).startswith('SQLite'):
+            fail('SQLite 完整性或外键检查失败。请勿切换实例，检查原库后重新备份。')
+        fail('快照清单、路径或校验和异常。请确认是词典数据快照，勿修改清单，见 docs/backup.md。')
+    if not report['externalChecksumVerified']:
+        print('未核对外部回执。建议用 --sha256 比对备份时另存的摘要。', file=sys.stderr)
+    if report['effectiveConfig'] is None:
+        print('旧版快照未记录生效配置。请按原部署记录核对站点和策略。', file=sys.stderr)
+    elif report['effectiveConfig']['policy'] is None:
+        print('快照中未保存策略文件。请确认原实例确实通过缺失策略关闭贡献。', file=sys.stderr)
+    print('快照离线检查通过。切换前仍需在新目录用匹配的镜像演练恢复。', file=sys.stderr)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+
+
 def main():
     # Keep init's help and argument validation local to its configuration options.
     if sys.argv[1:2] == ['init']:
         initialize(sys.argv[2:])
         return
+    if sys.argv[1:2] == ['verify-backup']:
+        verify_backup_command(sys.argv[2:])
+        return
     # Keep import's local help while allowing proxy options on either side of the action.
     action = next((arg for arg in sys.argv[1:] if not arg.startswith('-')), None)
     parser = argparse.ArgumentParser(add_help=action != 'import', description='词典：初始化、启动、资料包预览/导入、输入法词库导出和日常管理。',
-                                     epilog='check 仅校验配置；status 查看运行状态；logs [服务名] [--tail 行数] [--follow] 查看日志。')
+                                     epilog='check 仅校验配置；status 查看运行状态；logs [服务名] [--tail 行数] [--follow] 查看日志；verify-backup 快照.tar.gz [--sha256 原始摘要] 离线核验。')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--traefik', action='store_true', help='复用已有Traefik')
     modes.add_argument('--traefik-standalone', action='store_true', help='仅新服务器：显式运行独立Traefik，详见docs/traefik.md')
-    parser.add_argument('action', choices=['init', 'version', 'check', 'status', 'logs', 'start', 'stop', 'preview', 'import', 'export-ime', 'manage'])
+    parser.add_argument('action', choices=['init', 'version', 'check', 'status', 'logs', 'start', 'stop', 'preview', 'import', 'export-ime', 'manage', 'verify-backup'])
     args, rest = parser.parse_known_args()
+    if args.action == 'verify-backup':
+        parser.error('离线检查不使用代理参数，请直接执行 ./dictionary verify-backup 快照.tar.gz')
     os.chdir(ROOT)
     use_proxy = args.traefik or args.traefik_standalone
     if args.action == 'init':

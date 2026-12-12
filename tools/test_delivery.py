@@ -3,8 +3,11 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -38,6 +41,86 @@ class RecoveryTests(unittest.TestCase):
 
     def make(self):
         backup(self.data, self.config, self.release, self.archive)
+
+    def run_check(self, *arguments, success=True):
+        command = Path(__file__).resolve().parents[1] / "dictionary"
+        scratch = self.root / "scratch"
+        scratch.mkdir(exist_ok=True)
+        # No Docker, project config, or working-directory dependency.
+        result = subprocess.run([sys.executable, str(command), "verify-backup", *arguments],
+                                cwd=self.root, capture_output=True, text=True,
+                                env=dict(os.environ, PATH="", TMPDIR=str(scratch)))
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertNotIn("Traceback", result.stderr)
+        if not success:
+            self.assertEqual(result.stdout, "")
+        return result
+
+    def test_offline_cli_legacy_read_only_and_expected_receipt(self):
+        self.make()
+        moved = self.archive.rename(self.root / "词典 快照.tar.gz")
+        digest = file_hash(moved)
+        result = self.run_check(moved.name, "--sha256", digest.upper())
+        report = json.loads(result.stdout)
+        self.assertEqual(report["sha256"], digest)
+        self.assertTrue(report["externalChecksumVerified"])
+        self.assertIsNone(report["effectiveConfig"])
+        self.assertIn("旧版快照", result.stderr)
+        self.assertNotIn("synthetic.wav", result.stdout + result.stderr)
+        self.assertFalse((self.root / ".env").exists())
+        for args in [("--sha256", "0" * 64), ("--sha256", "ABC"), ("--sha", digest), ("--traefik",)]:
+            self.run_check(moved.name, *args, success=False)
+        self.assertEqual(file_hash(moved), digest)
+        self.run_check("unknown.tar.gz", success=False)
+
+    def test_offline_cli_current_distinguishes_missing_policy_and_unconfirmed_receipt(self):
+        site = self.config / "site.json"
+        policy = self.config / "feature-policy.example.json"
+        backup(self.data, None, self.release, self.archive, site=site, policy=policy)
+        result = self.run_check(self.archive)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["effectiveConfig"]["policy"], "config/feature-policy.json")
+        self.assertFalse(report["externalChecksumVerified"])
+        self.assertIn("未核对外部回执", result.stderr)
+        closed = self.root / "closed.tar.gz"
+        backup(self.data, None, self.release, closed, site=site, policy=self.root / "missing", allow_missing_policy=True)
+        self.assertIn("缺失策略", self.run_check(closed).stderr)
+
+    def test_gzip_trailer_required_even_if_inventory_is_readable(self):
+        self.make()
+        self.archive.write_bytes(self.archive.read_bytes()[:-4])
+        self.run_check(self.archive, success=False)
+        target = self.root / "restored"
+        with self.assertRaises(EOFError):
+            restore(self.archive, target)
+        self.assertFalse(target.exists())
+
+    def test_no_private_path_in_failure(self):
+        changed = self.rewrite(lambda member, content: (member, b"changed" if member.name.endswith(".wav") else content))
+        self.assertNotIn("synthetic.wav", self.run_check(changed, success=False).stderr)
+
+    def test_reject_bad_inventory_shape(self):
+        changed = self.rewrite(lambda member, content: (member, b"[]" if member.name == "SNAPSHOT.json" else content))
+        self.run_check(changed, success=False)
+
+    def test_database_examined_even_when_all_member_hashes_match(self):
+        broken = self.root / "broken.sqlite3"
+        with contextlib.closing(sqlite3.connect(broken)) as db, db:
+            db.executescript("CREATE TABLE words(id INTEGER PRIMARY KEY); CREATE TABLE audio(word_id INTEGER REFERENCES words(id)); INSERT INTO audio VALUES(99);")
+        for data in (b"", b"not a database", broken.read_bytes()):
+            def corrupt(member, content):
+                if member.name == "data/dictionary.sqlite3":
+                    content = data
+                if member.name == "SNAPSHOT.json":
+                    metadata = json.loads(content)
+                    metadata["files"]["data/dictionary.sqlite3"] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                    content = json.dumps(metadata).encode()
+                return member, content
+            changed = self.rewrite(corrupt)
+            result = self.run_check(changed, "--sha256", file_hash(changed), success=False)
+            self.assertIn("SQLite", result.stderr)
+            self.archive.unlink()
 
     def test_roundtrip_content_media_config_and_version(self):
         self.make()
@@ -110,6 +193,7 @@ class RecoveryTests(unittest.TestCase):
                 member.name = "../escape.json"
             return member, content
         changed = self.rewrite(unsafe)
+        self.run_check(changed, success=False)
         with self.assertRaisesRegex(ValueError, "Unsafe"):
             restore(changed, self.root / "restored")
         self.assertFalse((self.root / "restored").exists())
