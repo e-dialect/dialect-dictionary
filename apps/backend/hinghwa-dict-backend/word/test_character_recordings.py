@@ -35,6 +35,7 @@ class CharacterRecordingTests(TestCase):
         result = self.query(searchEachV2, "甲")["characters"][0]["characters"][0]["characters"][0]
         self.assertEqual(result["word"], word_id)
         self.assertEqual(result["source"], source)
+        self.assertEqual(result.get("sourceWord"), self.other.word if source else None)
         simple = self.query(searchCharactersPinYinV2, "ka1")["characters"][0]["characters"][0]["characters"]
         self.assertEqual(simple["word"], {"id": word_id} if word_id else None)
         self.assertEqual(simple["source"], {"source": source} if source else None)

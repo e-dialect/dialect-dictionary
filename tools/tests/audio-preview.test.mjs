@@ -103,7 +103,7 @@ async function component(path, imports, props = {}) {
   const context = { ...imports, uni: globalThis.uni }
   vm.runInNewContext(source, context)
   const options = context.options
-  const instance = { ...options.data(), ...props, $message: { info() {}, error() {} } }
+  const instance = { ...options.data(), $emit() {}, ...props, $message: { info() {}, error() {} } }
   for (const [key, method] of Object.entries(options.methods)) instance[key] = method.bind(instance)
   for (const [key, getter] of Object.entries(options.computed)) Object.defineProperty(instance, key, { get: getter.bind(instance) })
   return { instance, options }
@@ -125,6 +125,7 @@ test('mobile: public recordings take priority and lookup failures stay retryable
       calls++
       if (calls === 1) throw Error('offline')
       assert.equal(filter.visibility, 'true')
+      assert.equal(filter.preview, 1)
       assert.equal(filter.pageSize, undefined)
       return { synthesisAvailable: true, pronunciation: [
         { pronunciation: { source: '  ' } },
@@ -338,6 +339,7 @@ test('web: a direct or public recording wins without any synthesis request', asy
         calls++
         assert.equal(path, '/pronunciation')
         assert.equal(params.visibility, 'true')
+        assert.equal(params.preview, 1)
         return { data: { pronunciation: [
           { pronunciation: { source: 'hidden.wav', visibility: false } },
           { pronunciation: { source: ' public.wav ', visibility: true } }
@@ -415,4 +417,37 @@ test('H5: root media URLs stay on the API path and rejected play can be retried'
     mobile.stopAudio()
     delete globalThis.window
   }
+})
+
+test('word previews: cross-word recordings stay attributed during playback', async () => {
+  const { instance: phone } = await component(mobilePath, mobileImports(), {
+    ...mobileProps, source: 'reference.wav', sourceWord: '合成甲'
+  })
+  await phone.loadPronunciation()
+  assert.match(phone.buttonText, /同音参考.*合成甲/)
+  await phone.play()
+  FakeAudio.instances.at(-1).emit('playing')
+  assert.match(phone.buttonText, /同音参考.*合成甲.*停止/)
+  mobile.stopAudio()
+  const { instance: desktop } = await component(webButton, {
+    ...web, featureEnabled: () => true
+  }, { ...webProps, url: 'reference.wav', sourceWord: '合成甲' })
+  await desktop.loadPronunciations()
+  assert.match(desktop.recordingLabel, /同音参考.*合成甲/)
+  desktop.playSound(desktop.recordingSource)
+  assert.match(desktop.buttonText(desktop.recordingSource, desktop.recordingLabel), /同音参考.*合成甲.*停止/)
+  web.stopAudio()
+})
+
+test('mobile: expose public total even when first playable audio comes after a blank page', async () => {
+  const totals = []
+  const { instance } = await component(mobilePath, {
+    ...mobileImports(),
+    getPronunciationsWithTotal: async () => ({
+      total: 240, pronunciation: [{ pronunciation: { source: 'late.wav' } }]
+    }),
+  }, { ...mobileProps, $emit: (name, total) => totals.push([name, total]) })
+  await instance.loadPronunciation()
+  assert.equal(instance.recordingSource, 'late.wav')
+  assert.deepEqual(totals, [['recording-count', 240]])
 })

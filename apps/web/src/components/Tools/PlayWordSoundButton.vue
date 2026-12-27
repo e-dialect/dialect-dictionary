@@ -9,7 +9,7 @@
       type="link"
       :aria-pressed="isActive(recordingSource)"
       @click="playSound(recordingSource)"
-    >{{ buttonText(recordingSource, '试听录音') }}</a-button>
+    >{{ buttonText(recordingSource, recordingLabel) }}</a-button>
     <a-button
       v-for="variant in variants"
       :key="variant.key"
@@ -33,6 +33,7 @@ const validSource = value => typeof value === 'string' && value.trim() !== 'null
 export default {
   name: 'PlayWordSoundButton',
   props: {
+    sourceWord: { type: String, default: '' },
     url: { type: String, default: '' },
     pinyin: { type: String, default: '' },
     ipa: { type: String, default: '' },
@@ -53,6 +54,9 @@ export default {
     }
   },
   computed: {
+    recordingLabel () {
+      return this.sourceWord && validSource(this.url) ? `同音参考录音「${this.sourceWord}」` : '试听录音'
+    },
     recordingSource () {
       return validSource(this.url) || validSource(this.recording?.source)
     },
@@ -111,7 +115,7 @@ export default {
       if (this.recordingSource || !this.wordId) return
       this.lookupPending = true
       try {
-        const { data } = await axios.get('/pronunciation', { params: { word: this.wordId, visibility: 'true' } })
+        const { data } = await axios.get('/pronunciation', { params: { word: this.wordId, visibility: 'true', preview: 1 } })
         if (version !== this.requestVersion) return
         this.synthesisAvailable = data.synthesisAvailable !== false
         const record = data.pronunciation.find(item =>

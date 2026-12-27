@@ -32,6 +32,7 @@ from website.utils import token_check
 from website.notification.utils import sendNotification
 from website.storage import upload_file
 from .synthesis import _syllables, synthesis_available
+from ..word.word2pronunciation import with_audio
 from ..forms import PronunciationForm
 from ..models import Word, Character, Pronunciation, split
 from django.utils import timezone
@@ -62,7 +63,14 @@ def _synthesis_unavailable():
 class SearchPronunciations(View):
     # PN0201 发音的批量获取
     def get(self, request) -> JsonResponse:
-        if ("token" in request.headers) and token_check(
+        preview = request.GET.get("preview") == "1"
+        if preview:
+            word_id = request.GET.get("word", "")
+            if not word_id.isdecimal() or len(word_id) > 19 or int(word_id) > 2**63 - 1:
+                return JsonResponse({"msg": "请指定词条编号。"}, status=400)
+            # Preview is public even when a moderator opens the reader.
+            pronunciations = Pronunciation.objects.filter(visibility=True, word__visibility=True)
+        elif ("token" in request.headers) and token_check(
             request.headers["token"], settings.JWT_KEY, -1
         ):
             pronunciations = Pronunciation.objects.all()
@@ -84,17 +92,23 @@ class SearchPronunciations(View):
             pronunciations = pronunciations.filter(
                 contributor__id=request.GET["contributor"]
             )
-        pronunciations = list(pronunciations)
-        pronunciations.sort(key=lambda item: item.id)
-        total = len(pronunciations)
-        if ("order" in request.GET) and request.GET["order"] == "1":
-            pronunciations.reverse()
-        if "pageSize" in request.GET:
-            pageSize = int(request.GET["pageSize"])
-            page = int(request.GET["page"])
-            r = min(len(pronunciations), page * pageSize)
-            l = min(len(pronunciations) + 1, (page - 1) * pageSize)
-            pronunciations = pronunciations[l:r]
+        pronunciations = pronunciations.order_by("-pk" if request.GET.get("order") == "1" else "pk")
+        # Count all matching list rows, including those without media. Only the
+        # preview skips those rows. The gallery retains its original page offsets.
+        if preview or "pageSize" in request.GET:
+            total = pronunciations.count()
+            if preview:
+                pronunciations = with_audio(pronunciations)[:1]
+            else:
+                page_size = int(request.GET["pageSize"])
+                page = int(request.GET["page"])
+                start, end, _ = slice((page - 1) * page_size, page * page_size).indices(total)
+                pronunciations = pronunciations[start:end]
+        else:
+            total = None
+        pronunciations = pronunciations.select_related(
+            "word", "contributor__user_info", "verifier__user_info"
+        )
         result = []
         for pronunciation in pronunciations:
             result.append(
@@ -103,7 +117,7 @@ class SearchPronunciations(View):
                     "contributor": user_simple(pronunciation.contributor),
                 }
             )
-        response = {"pronunciation": result, "total": total}
+        response = {"pronunciation": result, "total": len(result) if total is None else total}
         if "word" in request.GET:
             capability = synthesis_available()
             if capability is not None:

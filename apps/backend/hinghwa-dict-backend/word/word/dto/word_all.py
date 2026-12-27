@@ -2,7 +2,7 @@
 import json
 
 from user.dto.user_simple import user_simple
-from word.word.views import word2pronunciation
+from ..word2pronunciation import recording_match
 from ...models import Word
 
 
@@ -15,7 +15,7 @@ def word_all(word: Word) -> dict:
         for article in word.related_articles.all()
     ]
     user = word.contributor
-    source = word2pronunciation(word)
+    source, reference = recording_match(word)
     # Handle empty or malformed tags field
     try:
         if not word.tags or not word.tags.strip():
@@ -40,4 +40,6 @@ def word_all(word: Word) -> dict:
         "source": source,
         "tags": tags_list,
     }
+    if reference:
+        response["sourceWord"] = reference
     return response

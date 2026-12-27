@@ -24,6 +24,7 @@
           <WordPronunciationButton
             v-if="validSource(item.pronunciation?.url)"
             :source="item.pronunciation.url"
+            :source-word="item.pronunciation.sourceWord"
           />
           <text v-else class="text-blue padding-left">查看发音详情</text>
         </view>

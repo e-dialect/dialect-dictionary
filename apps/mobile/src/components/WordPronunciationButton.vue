@@ -18,7 +18,9 @@ import { combinePronunciationByIpa, combinePronunciationByPinyin, getPronunciati
 
 export default {
   name: 'WordPronunciationButton',
+  emits: ['recording-count'],
   props: {
+    sourceWord: { type: String, default: '' },
     source: { type: String, default: '' },
     pinyin: { type: String, default: '' },
     ipa: { type: String, default: '' },
@@ -56,12 +58,13 @@ export default {
     buttonText() {
       if (this.lookupPending) return '查找录音中…';
       if (this.synthesizing) return '合成中 · 取消';
-      const origin = this.recordingSource ? '录音' : '合成参考';
+      const reference = this.sourceWord && validSource(this.source) ? `同音参考录音「${this.sourceWord}」` : '';
+      const origin = this.recordingSource ? (reference || '录音') : '合成参考';
       if (this.isActive) {
         return this.audioState.status === 'loading' ? `${origin}加载中 · 停止` : `${origin} · 停止播放`;
       }
       if (this.audioState.status === 'error') return `${origin} · 重试播放`;
-      if (this.recordingSource) return '试听录音';
+      if (this.recordingSource) return reference || '试听录音';
       if (this.lookupFailed) return '重试查找录音';
       return this.canSynthesize ? '合成参考' : '暂无录音';
     },
@@ -96,8 +99,9 @@ export default {
       if (validSource(this.source) || !this.wordId) return;
       this.lookupPending = true;
       try {
-        const response = await getPronunciationsWithTotal({ word: this.wordId, visibility: 'true' });
+        const response = await getPronunciationsWithTotal({ word: this.wordId, visibility: 'true', preview: 1 });
         if (version !== this.requestVersion) return;
+        this.$emit('recording-count', response.total);
         this.synthesisAvailable = response.synthesisAvailable !== false;
         this.firstPronunciation = response.pronunciation.find(
           (item) => item.pronunciation?.visibility !== false && validSource(item.pronunciation?.source),
@@ -185,6 +189,8 @@ export default {
   align-items: center;
   gap: 8rpx;
   min-height: 72rpx;
+  max-width: calc(100% - 24rpx);
+  overflow-wrap: anywhere;
   margin: 8rpx 12rpx;
   padding: 8rpx 16rpx;
   color: #176aa8;

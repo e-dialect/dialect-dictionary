@@ -37,7 +37,7 @@
           <view
             v-for="(record, recordIndex) in location.characters"
             :key="recordIndex"
-            style="display: flex;width: 50%;"
+            style="display: flex;flex-wrap: wrap;width: 50%;"
             @tap="playAudio(record.source,false)"
           >
             <!--拼音-->
@@ -69,6 +69,9 @@
             >
               /{{ record.ipa }}/
             </view>
+            <text v-if="record.sourceWord" class="text-sm text-blue" style="width: 100%;overflow-wrap: anywhere;">
+              同音参考录音「{{ record.sourceWord }}」
+            </text>
           </view>
         </view>
       </view>

@@ -62,6 +62,8 @@
         </view>
         <WordPronunciationButton
           :source="word.source"
+          :source-word="word.sourceWord"
+          @recording-count="setPublicCount"
           :ipa="word.standard_ipa"
           :pinyin="word.standard_pinyin"
           :word-id="id"
@@ -75,7 +77,7 @@
           我来发音
         </button>
         <button
-          v-if="pronunciation.length !== 0"
+          v-if="recordingCount > 0"
           class="cu-btn round bg-gradual-blue shadow margin-top-xs"
           @tap="toWordPronunciations(word.id)"
         >
@@ -230,8 +232,8 @@
 
 <script>
 import { getWordDetails } from '@/services/word';
-import { playAudio } from '@/utils/audio';
-import { getPronunciations } from '@/services/pronunciation';
+import { playAudio, validSource } from '@/utils/audio';
+import { getPronunciationsWithTotal } from '@/services/pronunciation';
 import { toUploadPronunciationPage, toWordPage, toWordPronunciations } from '@/routers/word';
 import { toUserPage } from '@/routers/user';
 import { defaultMessage } from '@/services/shareMessages';
@@ -250,7 +252,8 @@ export default {
       loadMessage: '正在加载词条…',
       loadFailed: false,
       startData: { clientX: 0, clientY: 0 },
-      pronunciation: [],
+      recordingCount: 0,
+      usePreviewCount: false,
     };
   },
 
@@ -311,13 +314,21 @@ export default {
       this.loadFailed = true;
       return;
     }
+    // Anonymous readers without a direct URL already get the count from the
+    // preview. Keep the gallery's own permissions for signed-in users.
+    this.usePreviewCount = !validSource(this.word.source) && !uni.getStorageSync('token');
+    if (this.usePreviewCount) return;
     try {
-      this.pronunciation = await getPronunciations({ word: this.id });
+      const result = await getPronunciationsWithTotal({ word: this.id, page: 1, pageSize: 1 });
+      this.recordingCount = result.total;
     } catch {
       // The recording service displays its own error. Keep the readable word.
     }
   },
   methods: {
+    setPublicCount(total) {
+      if (this.usePreviewCount) this.recordingCount = total;
+    },
     toSearchPage,
     toUploadPronunciationPage,
     playAudio,

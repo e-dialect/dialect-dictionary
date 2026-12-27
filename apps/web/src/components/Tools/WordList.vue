@@ -30,6 +30,7 @@
             <word-tag :tags="item.word.tags" style="margin-left: 10px"/>
             <PlayWordSoundButton
               :url="item.pronunciation.url"
+              :source-word="item.pronunciation.sourceWord"
               :ipa="item.word.standard_ipa"
               :pinyin="item.word.standard_pinyin"
               :word-id="item.word.id"
