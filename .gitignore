@@ -38,3 +38,9 @@ packages/*
 exports/
 
 !docs/development/evidence/ime-export-validation.json
+
+# Synthetic rare-Han browser checks only.
+!docs/development/evidence/rare-han-web-off.png
+!docs/development/evidence/rare-han-web-on.png
+!docs/development/evidence/rare-han-h5-off.png
+!docs/development/evidence/rare-han-h5-on.png

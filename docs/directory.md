@@ -23,6 +23,7 @@ dialect-dictionary/
 | --- | --- | --- |
 | `.env` | 实例名 `COMPOSE_PROJECT_NAME`、本机端口 `HTTP_PORT`、镜像和策略文件位置 | 实例名决定默认数据卷名称；有数据后不要随意改名 |
 | `config/site.json` | `name`、`shortName`、`dialect`、`logo`、`contentSource`、`webUrl`、`mobileUrl`、`apiBase` | 会发送给浏览器，不能填写密钥；默认 `/api` 只适用于同源网页 |
+| `runtime/fonts/rare-han.woff2` | 可选的[生僻字子集字体](fonts.md) | 仅放置有权公开分发的字体，未提供时沿用系统字体 |
 | `config/feature-policy.example.json` 或自己配置的策略文件 | 允许的贡献功能、平台、角色与有效期 | 按[服务端策略](server-feature-policy.md)配置；公开页面开关不代替后端权限 |
 | `.env.traefik` | 已有代理的域名、网络、入口和证书解析器名称 | 从对应 example 复制；不启动第二套代理 |
 | `.env.traefik-standalone` | 新服务器独立代理参数 | 从对应 example 复制；启动会注册/使用证书服务，须由运营者自行准备 |
