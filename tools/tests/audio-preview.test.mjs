@@ -110,12 +110,88 @@ async function component(path, imports, props = {}) {
 }
 const mobileImports = () => ({
   featureEnabled: () => true, ...mobile,
-  getPronunciations: async () => [],
+  getPronunciationsWithTotal: async () => ({ pronunciation: [] }),
   combinePronunciationByIpa: async () => '',
   combinePronunciationByPinyin: async () => '',
 })
 const mobilePath = 'apps/mobile/src/components/WordPronunciationButton.vue'
 const mobileProps = { source: '', wordId: 1, pinyin: 'a', ipa: 'a' }
+
+test('mobile: public recordings take priority and lookup failures stay retryable', async () => {
+  let calls = 0
+  const { instance } = await component(mobilePath, {
+    ...mobileImports(),
+    getPronunciationsWithTotal: async filter => {
+      calls++
+      if (calls === 1) throw Error('offline')
+      assert.equal(filter.visibility, 'true')
+      assert.equal(filter.pageSize, undefined)
+      return { synthesisAvailable: true, pronunciation: [
+        { pronunciation: { source: '  ' } },
+        { pronunciation: { source: 'null' } },
+        { pronunciation: { source: 'private.wav', visibility: false } },
+        { pronunciation: { source: 'public.wav', visibility: true } },
+      ] }
+    },
+  }, mobileProps)
+  await instance.loadPronunciation()
+  assert.equal(instance.buttonText, '重试查找录音')
+  await instance.play()
+  assert.equal(instance.buttonText, '试听录音')
+  await instance.play()
+  const player = FakeAudio.instances.at(-1)
+  assert.equal(player.src, 'public.wav')
+  player.emit('playing')
+  assert.match(instance.buttonText, /录音.*停止/)
+  player.emit('error')
+  assert.match(instance.buttonText, /录音.*重试/)
+  assert.equal(calls, 2)
+})
+
+test('mobile: search uses the batch recording without extra requests and directs misses to details', async () => {
+  let calls = 0
+  const { instance } = await component(mobilePath, {
+    ...mobileImports(), getPronunciationsWithTotal: async () => { calls++ },
+  }, { source: 'list.wav' })
+  await instance.loadPronunciation()
+  assert.equal(instance.buttonText, '试听录音')
+  assert.equal(calls, 0)
+  const list = await read('apps/mobile/src/components/WordFullList.vue')
+  assert.match(list, /查看发音详情/)
+  assert.doesNotMatch(list, /:word-id=/)
+})
+
+test('mobile: synthesis requires both site and backend permission and keeps a source label', async () => {
+  for (const [enabled, available] of [[false, true], [true, false], [true, true], [true, undefined]]) {
+    const modals = []
+    globalThis.uni.showModal = options => modals.push(options)
+    let calls = 0
+    const { instance } = await component(mobilePath, {
+      ...mobileImports(), featureEnabled: () => enabled,
+      getPronunciationsWithTotal: async () => ({ pronunciation: [], synthesisAvailable: available }),
+      combinePronunciationByIpa: async () => { calls++; return 'combined.wav' },
+    }, mobileProps)
+    await instance.loadPronunciation()
+    await instance.play()
+    if (!enabled || available === false) {
+      assert.equal(instance.buttonText, '暂无录音')
+      assert.equal(instance.isDisabled, true)
+      assert.equal(modals.length, 0)
+      assert.equal(calls, 0)
+      continue
+    }
+    assert.equal(instance.buttonText, '合成参考')
+    assert.equal(calls, 0)
+    await modals[0].success({ confirm: true }); modals[0].complete()
+    const player = FakeAudio.instances.at(-1)
+    assert.equal(player.src, 'combined.wav')
+    assert.match(instance.buttonText, /合成参考.*加载/)
+    player.emit('playing')
+    assert.match(instance.buttonText, /合成参考.*停止/)
+    player.emit('error')
+    assert.match(instance.buttonText, /合成参考.*重试/)
+  }
+})
 
 test('mobile: cancelling synthesis keeps its button available and can reopen the confirmation', async () => {
   const modals = []
@@ -124,7 +200,7 @@ test('mobile: cancelling synthesis keeps its button available and can reopen the
   await instance.loadPronunciation()
   await instance.play()
   await modals[0].success({ confirm: false }); modals[0].complete()
-  assert.equal(instance.buttonText, '尝试合成')
+  assert.equal(instance.buttonText, '合成参考')
   assert.equal(instance.isDisabled, false)
   await instance.play()
   assert.equal(modals.length, 2)
@@ -132,11 +208,11 @@ test('mobile: cancelling synthesis keeps its button available and can reopen the
 
 test('mobile: changed word ignores old recording lookup and unmount stops only its own player', async () => {
   const old = deferred()
-  const { instance, options } = await component(mobilePath, { ...mobileImports(), getPronunciations: () => old.promise }, mobileProps)
+  const { instance, options } = await component(mobilePath, { ...mobileImports(), getPronunciationsWithTotal: () => old.promise }, mobileProps)
   const loading = instance.loadPronunciation()
   instance.wordId = 2; instance.source = 'current.wav'
   await instance.loadPronunciation()
-  old.resolve([{ pronunciation: { source: 'old.wav' } }]); await loading
+  old.resolve({ pronunciation: [{ pronunciation: { source: 'old.wav' } }] }); await loading
   assert.equal(instance.recordingSource, 'current.wav')
   assert.equal(instance.firstPronunciation, null)
   await instance.play()
@@ -173,11 +249,11 @@ test('web: changed word ignores stale fallback; failed lookup can be retried', a
   await instance.loadPronunciations()
   first.resolve({ data: { pronunciation: [{ pronunciation: { source: 'old.wav' } }] } })
   await loading
-  assert.equal(instance.ipaSource, 'current.wav')
-  assert.equal(instance.fallback_url, '')
+  assert.equal(instance.recordingSource, 'current.wav')
+  assert.equal(instance.recording, null)
   instance.playSound('current.wav', 'IPA')
   const player = FakeAudio.instances.at(-1)
-  assert.equal(instance.buttonText('current.wav', '试听'), '加载中 · 停止')
+  assert.equal(instance.buttonText('current.wav', '试听录音'), '试听录音加载中 · 停止')
   options.beforeDestroy.call(instance)
   assert.equal(player.pauses, 1)
   assert.equal(calls, 1)
@@ -190,7 +266,7 @@ test('web: changed word ignores stale fallback; failed lookup can be retried', a
   await retry.instance.loadPronunciations()
   assert.equal(retry.instance.buttonText('', '试听'), '重试查找录音')
   await retry.instance.loadPronunciations()
-  assert.equal(retry.instance.ipaSource, 'ok.wav')
+  assert.equal(retry.instance.recordingSource, 'ok.wav')
 })
 
 test('mobile: the latest synthesis request wins regardless of response order', async () => {
@@ -247,5 +323,96 @@ test('mobile: registered page hide and unload hooks release helper-only previews
     assert.ok(hook, `${event} is registered`)
     hook[event]()
     assert.equal(player.destroyed, 1)
+  }
+})
+
+const webButton = 'apps/web/src/components/Tools/PlayWordSoundButton.vue'
+const webProps = { wordId: 1, url: ' null ', ipa: '', pinyin: 'ma1' }
+
+test('web: a direct or public recording wins without any synthesis request', async () => {
+  for (const direct of [true, false]) {
+    let calls = 0
+    const { instance } = await component(webButton, {
+      ...web, featureEnabled: () => true,
+      axios: { async get(path, { params }) {
+        calls++
+        assert.equal(path, '/pronunciation')
+        assert.equal(params.visibility, 'true')
+        return { data: { pronunciation: [
+          { pronunciation: { source: 'hidden.wav', visibility: false } },
+          { pronunciation: { source: ' public.wav ', visibility: true } }
+        ] } }
+      } }
+    }, { ...webProps, url: direct ? 'direct.wav' : ' null ', ipa: 'ma' })
+    await instance.loadPronunciations()
+    assert.equal(calls, direct ? 0 : 1)
+    assert.equal(instance.recordingSource, direct ? 'direct.wav' : 'public.wav')
+    assert.equal(instance.variants.length, 0)
+  }
+})
+
+test('web: no synthesis without both site permission and a library; old servers remain supported', async () => {
+  for (const [enabled, available] of [[false, true], [true, false], [true, true], [true, undefined]]) {
+    const calls = []
+    const { instance } = await component(webButton, {
+      ...web, featureEnabled: () => enabled,
+      axios: { async get(path, { params }) {
+        calls.push(path)
+        if (path === '/pronunciation') return { data: { pronunciation: [], synthesisAvailable: available } }
+        assert.equal(params.pinyins, 'ma1')
+        return { data: { url: 'combined.wav' } }
+      } }
+    }, webProps)
+    await instance.loadPronunciations()
+    assert.deepEqual(calls, ['/pronunciation'])
+    if (enabled && available !== false) {
+      assert.equal(instance.variants[0].label, '合成参考')
+      await instance.synthesize(instance.variants[0])
+      assert.equal(FakeAudio.instances.at(-1).src, 'combined.wav')
+      web.stopAudio()
+    } else {
+      assert.equal(instance.variants.length, 0)
+      assert.equal(instance.buttonText('', '试听录音'), '暂无录音')
+    }
+  }
+})
+
+test('web: pending synthesis cannot interrupt a newer recording or resume after cancellation', async () => {
+  for (const cancelled of [false, true]) {
+    const pending = deferred()
+    const { instance } = await component(webButton, {
+      ...web, featureEnabled: () => true, axios: { get: () => pending.promise }
+    }, { words: '句子' })
+    await instance.loadPronunciations()
+    const loading = instance.synthesize(instance.variants[0])
+    if (cancelled) await instance.synthesize(instance.variants[0])
+    else web.playAudio('other.wav')
+    const count = FakeAudio.instances.length
+    pending.resolve({ data: { url: 'stale.wav' } })
+    await loading
+    assert.equal(FakeAudio.instances.length, count)
+    web.stopAudio()
+  }
+})
+
+test('H5: root media URLs stay on the API path and rejected play can be retried', async () => {
+  globalThis.window = { Audio: FakeAudio }
+  const states = []
+  const options = { owner: {}, onState: state => states.push(state.status) }
+  try {
+    mobile.playAudio('/api/media/voice.wav', true, options)
+    const player = FakeAudio.instances.at(-1)
+    assert.equal(player.src, '/api/media/voice.wav')
+    assert.equal(typeof player.events.playing, 'function')
+    player.pending.reject(new Error('media unavailable'))
+    await tick()
+    assert.deepEqual(states, ['loading', 'error'])
+    mobile.playAudio('/api/media/voice.wav', true, options)
+    FakeAudio.instances.at(-1).emit('playing')
+    mobile.stopAudio()
+    assert.deepEqual(states, ['loading', 'error', 'loading', 'playing', 'idle'])
+  } finally {
+    mobile.stopAudio()
+    delete globalThis.window
   }
 })

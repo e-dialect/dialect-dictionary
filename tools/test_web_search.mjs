@@ -79,7 +79,7 @@ assert.equal(articles.currentPage, 1, 'existing callers reset when their dataset
 articles.$destroy()
 
 const searchAxios = transport()
-const searchContext = vm.createContext({ axios: searchAxios, resultPage, PinyinList: {}, WordList: {}, ArticleList: {} })
+const searchContext = vm.createContext({ axios: searchAxios, resultPage, PlayWordSoundButton: {}, PinyinList: {}, WordList: {}, ArticleList: {} })
 const searchScript = (await read('views/SearchResult.vue')).match(/<script>([\s\S]*?)<\/script>/)[1]
 vm.runInContext(searchScript.replace(/^import .*\n/gm, '').replace('export default', 'globalThis.component ='), searchContext)
 const route = Vue.observable({ query: { key: '海', wordsPage: '2', articlesPage: '3' } })
@@ -129,5 +129,37 @@ searchAxios.requests[6].resolve({ data: { articles: [] } })
 await articleRetry
 assert.equal(search.failed.articles, false, 'successful empty results differ from request failure')
 assert.equal(search.loading.articles, false)
+search.$featureEnabled = () => true
+search.synthesisAvailable = true
+search.keyWords = '云'
+await flush()
+assert.equal(search.synthesisAvailable, false, 'changing keywords clears previous synthesis capability')
+assert.deepEqual(searchAxios.requests.slice(7).map(request => request.url), ['/words', '/articles'],
+  'searching never generates sentence audio before an explicit click')
 search.$destroy()
+
+const pinyinAxios = transport()
+const pinyinContext = vm.createContext({ axios: pinyinAxios, PlayWordSoundButton: {} })
+const pinyinScript = (await read('components/Tools/PinyinList.vue')).match(/<script>([\s\S]*?)<\/script>/)[1]
+vm.runInContext(pinyinScript.replace(/^import .*\n/gm, '').replace('export default', 'globalThis.component ='), pinyinContext)
+const pinyin = new Vue({
+  ...pinyinContext.component,
+  beforeCreate () { this.$featureEnabled = () => true },
+  propsData: { keyWords: '云' }
+})
+const availability = []
+pinyin.$on('synthesis-available', value => availability.push(value))
+pinyin.keyWords = '雨'
+await flush()
+pinyinAxios.requests[1].resolve({ data: { characters: [], synthesisAvailable: false } })
+await flush()
+pinyinAxios.requests[0].resolve({ data: { characters: [], synthesisAvailable: true } })
+await flush()
+assert.deepEqual(availability, [false], 'late result cannot re-enable sentence synthesis')
+pinyin.keyWords = '风'
+await flush()
+pinyinAxios.requests[2].resolve({ data: { characters: [], synthesisAvailable: true } })
+await flush()
+assert.deepEqual(availability, [false, true])
+pinyin.$destroy()
 console.log('PASS web search: restored and independent pages, invalid pages, legacy callers, retries and stale responses')

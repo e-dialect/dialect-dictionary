@@ -87,7 +87,7 @@
     <!--词语内容-->
     <scroll-view
       :scroll-y="true"
-      style="min-height: 95vh"
+      style="min-height: 95vh; width: auto"
       class="margin"
     >
       <!--释义-->
@@ -99,7 +99,7 @@
           v-for="(item, index) in word.definitions"
           :key="index"
           class="margin-top-sm margin-left-sm"
-          style="width: 90vw"
+          style="overflow-wrap: anywhere"
         >
           <text
             class="text-xl"

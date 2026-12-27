@@ -1,5 +1,8 @@
 // Word preview buttons share one player. Native audio controls remain independent.
 let active = null
+let generation = 0
+
+export const audioGeneration = () => generation
 
 function release (session, status = 'idle') {
   if (active !== session) return
@@ -11,6 +14,7 @@ function release (session, status = 'idle') {
 }
 
 export function stopAudio (owner) {
+  if (owner === undefined) generation += 1
   if (active && (owner === undefined || active.owner === owner)) release(active)
 }
 

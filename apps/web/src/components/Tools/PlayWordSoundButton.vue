@@ -1,33 +1,34 @@
 <template>
   <span class="word-audio">
     <a-button
-      v-if="$featureEnabled('pinyin')"
+      v-if="!variants.length"
       class="preview-button"
-      :disabled="!pinyinSource && !lookupFailed"
-      :icon="isActive(pinyinSource) ? 'stop' : 'sound'"
+      :disabled="!recordingSource && !lookupFailed"
+      :icon="isActive(recordingSource) ? 'stop' : 'sound'"
       size="small"
       type="link"
-      :aria-pressed="isActive(pinyinSource)"
-      @click="playSound(pinyinSource, '拼音')"
-    >{{ buttonText(pinyinSource, '单字试听') }}</a-button>
+      :aria-pressed="isActive(recordingSource)"
+      @click="playSound(recordingSource)"
+    >{{ buttonText(recordingSource, '试听录音') }}</a-button>
     <a-button
+      v-for="variant in variants"
+      :key="variant.key"
       class="preview-button"
-      :disabled="!ipaSource && !lookupFailed"
-      :icon="isActive(ipaSource) ? 'stop' : 'sound'"
+      :icon="pending === variant.key || isActive(sources[variant.key]) ? 'stop' : 'sound'"
       size="small"
       type="link"
-      :aria-pressed="isActive(ipaSource)"
-      @click="playSound(ipaSource, 'IPA')"
-    >{{ buttonText(ipaSource, $featureEnabled('pinyin') ? '连读试听' : '试听录音') }}</a-button>
+      :aria-pressed="isActive(sources[variant.key])"
+      @click="synthesize(variant)"
+    >{{ variantText(variant) }}</a-button>
   </span>
 </template>
 
 <script>
 import axios from 'axios'
 import { featureEnabled } from '@/config/site'
-import { playAudio, stopAudio } from '@/utils/audio'
+import { audioGeneration, playAudio, stopAudio } from '@/utils/audio'
 
-const validSource = value => typeof value === 'string' && value !== 'null' ? value : ''
+const validSource = value => typeof value === 'string' && value.trim() !== 'null' ? value.trim() : ''
 
 export default {
   name: 'PlayWordSoundButton',
@@ -35,14 +36,16 @@ export default {
     url: { type: String, default: '' },
     pinyin: { type: String, default: '' },
     ipa: { type: String, default: '' },
+    words: { type: String, default: '' },
     wordId: { type: [String, Number], default: null }
   },
   data () {
     return {
-      pinyin_url: '',
-      ipa_url: '',
-      fallback_url: '',
-      fallback_position: '',
+      sources: {},
+      pending: '',
+      failed: '',
+      recording: null,
+      synthesisAvailable: true,
       lookupPending: false,
       lookupFailed: false,
       requestVersion: 0,
@@ -50,11 +53,17 @@ export default {
     }
   },
   computed: {
-    ipaSource () {
-      return validSource(this.url) || this.ipa_url || this.fallback_url
+    recordingSource () {
+      return validSource(this.url) || validSource(this.recording?.source)
     },
-    pinyinSource () {
-      return this.pinyin_url
+    variants () {
+      if (this.lookupPending || this.lookupFailed || this.recordingSource ||
+          !this.synthesisAvailable || !featureEnabled('pinyin')) return []
+      if (this.words) return [{ key: 'words', value: this.words, label: '整句合成参考' }]
+      const variants = []
+      if (this.ipa) variants.push({ key: 'ipas', value: this.ipa, label: this.pinyin ? '连读合成参考' : '合成参考' })
+      if (this.pinyin) variants.push({ key: 'pinyins', value: this.pinyin, label: this.ipa ? '单字合成参考' : '合成参考' })
+      return variants
     }
   },
   created () {
@@ -67,6 +76,7 @@ export default {
   watch: {
     pinyin: 'loadPronunciations',
     ipa: 'loadPronunciations',
+    words: 'loadPronunciations',
     wordId: 'loadPronunciations',
     url: 'loadPronunciations'
   },
@@ -75,61 +85,78 @@ export default {
       return Boolean(src) && this.audioState.src === src && ['loading', 'playing'].includes(this.audioState.status)
     },
     buttonText (src, label) {
-      if (this.isActive(src)) return this.audioState.status === 'loading' ? '加载中 · 停止' : '停止播放'
-      if (src && this.audioState.src === src && this.audioState.status === 'error') return '重试播放'
+      if (this.isActive(src)) return label + (this.audioState.status === 'loading' ? '加载中 · 停止' : ' · 停止播放')
+      if (src && this.audioState.src === src && this.audioState.status === 'error') return label + ' · 重试播放'
       if (src) return label
       if (this.lookupPending) return '正在查找录音…'
       if (this.lookupFailed) return '重试查找录音'
       return '暂无录音'
     },
+    variantText ({ key, label }) {
+      if (this.pending === key) return label + '生成中 · 取消'
+      if (this.failed === key) return label + ' · 重试'
+      return this.sources[key] ? this.buttonText(this.sources[key], label) : label
+    },
     async loadPronunciations () {
       const version = ++this.requestVersion
       stopAudio(this)
       this.audioState = { status: 'idle', src: '' }
-      this.pinyin_url = ''
-      this.ipa_url = ''
-      this.fallback_url = ''
-      this.fallback_position = ''
+      this.recording = null
+      this.sources = {}
+      this.pending = ''
+      this.failed = ''
       this.lookupFailed = false
+      this.synthesisAvailable = true
+      this.lookupPending = false
+      if (this.recordingSource || !this.wordId) return
       this.lookupPending = true
-      const combine = async params => {
-        try {
-          const response = await axios.get('pronunciation/combine', { params })
-          return validSource(response.data.url)
-        } catch {
-          if (version === this.requestVersion) this.lookupFailed = true
-          return ''
-        }
+      try {
+        const { data } = await axios.get('/pronunciation', { params: { word: this.wordId, visibility: 'true' } })
+        if (version !== this.requestVersion) return
+        this.synthesisAvailable = data.synthesisAvailable !== false
+        const record = data.pronunciation.find(item =>
+          item.pronunciation?.visibility !== false && validSource(item.pronunciation?.source))
+        this.recording = record?.pronunciation || null
+      } catch {
+        if (version === this.requestVersion) this.lookupFailed = true
+      } finally {
+        if (version === this.requestVersion) this.lookupPending = false
       }
-      const [ipa, pinyin] = await Promise.all([
-        featureEnabled('pinyin') && this.ipa ? combine({ ipas: this.ipa }) : '',
-        featureEnabled('pinyin') && this.pinyin ? combine({ pinyins: this.pinyin }) : ''
-      ])
-      if (version !== this.requestVersion) return
-      this.ipa_url = ipa
-      this.pinyin_url = pinyin
-      if (!this.ipaSource && this.wordId) {
-        try {
-          const response = await axios.get('/pronunciation', { params: { word: this.wordId } })
-          if (version !== this.requestVersion) return
-          const record = (response.data.pronunciation || []).find(item => validSource(item.pronunciation?.source))
-          if (record) {
-            this.fallback_url = record.pronunciation.source
-            this.fallback_position = [record.pronunciation.county, record.pronunciation.town].filter(Boolean).join(' ')
-          }
-        } catch {
-          if (version === this.requestVersion) this.lookupFailed = true
-        }
-      }
-      if (version === this.requestVersion) this.lookupPending = false
     },
-    playSound (url, type) {
+    async synthesize ({ key, value }) {
+      const version = ++this.requestVersion
+      const cancel = this.pending === key
+      this.pending = ''
+      this.failed = ''
+      if (cancel) return
+      if (this.sources[key]) return this.playSound(this.sources[key])
+      stopAudio()
+      const generation = audioGeneration()
+      this.pending = key
+      try {
+        const { data } = await axios.get('/pronunciation/combine', { params: { [key]: value } })
+        if (version !== this.requestVersion || generation !== audioGeneration()) return
+        const url = validSource(data.url)
+        if (!url) throw new Error('Missing audio')
+        this.sources = { ...this.sources, [key]: url }
+        this.playSound(url)
+      } catch {
+        if (version === this.requestVersion && generation === audioGeneration()) {
+          this.failed = key
+          this.$message.error('暂时无法合成这段语音，请稍后重试')
+        }
+      } finally {
+        if (version === this.requestVersion) this.pending = ''
+      }
+    },
+    playSound (url) {
       if (!url) {
         if (this.lookupFailed) this.loadPronunciations()
         return
       }
-      if (!this.isActive(url) && featureEnabled('geography') && type === 'IPA' && url === this.fallback_url && this.fallback_position) {
-        this.$message.info(`当前播放口音来自：${this.fallback_position}`)
+      if (!this.isActive(url) && featureEnabled('geography') && this.recording) {
+        const position = [this.recording.county, this.recording.town].filter(Boolean).join(' ')
+        if (position) this.$message.info(`当前播放口音来自：${position}`)
       }
       playAudio(url, {
         owner: this,

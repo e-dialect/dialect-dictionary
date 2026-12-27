@@ -13,10 +13,8 @@
 
 <script>
 import { featureEnabled } from '@/config/site';
-import { playAudio, stopAudio, audioGeneration } from '@/utils/audio';
-import { combinePronunciationByIpa, combinePronunciationByPinyin, getPronunciations } from '@/services/pronunciation';
-
-const validSource = (value) => (typeof value === 'string' && value !== 'null' ? value : '');
+import { playAudio, stopAudio, audioGeneration, validSource } from '@/utils/audio';
+import { combinePronunciationByIpa, combinePronunciationByPinyin, getPronunciationsWithTotal } from '@/services/pronunciation';
 
 export default {
   name: 'WordPronunciationButton',
@@ -31,6 +29,7 @@ export default {
       url: '',
       accept: false,
       firstPronunciation: null,
+      synthesisAvailable: true,
       lookupPending: false,
       lookupFailed: false,
       synthesizing: false,
@@ -49,7 +48,7 @@ export default {
         || validSource(this.firstPronunciation?.pronunciation?.source);
     },
     canSynthesize() {
-      return featureEnabled('pinyin') && Boolean(this.ipa || this.pinyin);
+      return this.synthesisAvailable && featureEnabled('pinyin') && Boolean(this.ipa || this.pinyin);
     },
     isActive() {
       return ['loading', 'playing'].includes(this.audioState.status);
@@ -57,11 +56,14 @@ export default {
     buttonText() {
       if (this.lookupPending) return '查找录音中…';
       if (this.synthesizing) return '合成中 · 取消';
-      if (this.isActive) return this.audioState.status === 'loading' ? '加载中 · 停止' : '停止播放';
-      if (this.audioState.status === 'error') return '重试播放';
+      const origin = this.recordingSource ? '录音' : '合成参考';
+      if (this.isActive) {
+        return this.audioState.status === 'loading' ? `${origin}加载中 · 停止` : `${origin} · 停止播放`;
+      }
+      if (this.audioState.status === 'error') return `${origin} · 重试播放`;
       if (this.recordingSource) return '试听录音';
       if (this.lookupFailed) return '重试查找录音';
-      return this.canSynthesize ? '尝试合成' : '暂无录音';
+      return this.canSynthesize ? '合成参考' : '暂无录音';
     },
   },
   watch: {
@@ -86,6 +88,7 @@ export default {
       this.url = '';
       this.accept = false;
       this.firstPronunciation = null;
+      this.synthesisAvailable = true;
       this.lookupFailed = false;
       this.lookupPending = false;
       this.synthesizing = false;
@@ -93,10 +96,11 @@ export default {
       if (validSource(this.source) || !this.wordId) return;
       this.lookupPending = true;
       try {
-        const recordings = await getPronunciations({ word: this.wordId, pageSize: 1, page: 1 });
+        const response = await getPronunciationsWithTotal({ word: this.wordId, visibility: 'true' });
         if (version !== this.requestVersion) return;
-        this.firstPronunciation = recordings.find(
-          (item) => validSource(item.pronunciation?.source),
+        this.synthesisAvailable = response.synthesisAvailable !== false;
+        this.firstPronunciation = response.pronunciation.find(
+          (item) => item.pronunciation?.visibility !== false && validSource(item.pronunciation?.source),
         ) || null;
       } catch {
         if (version === this.requestVersion) this.lookupFailed = true;
@@ -138,7 +142,7 @@ export default {
       const generation = audioGeneration();
       this.modalOpen = true;
       uni.showModal({
-        title: '暂无有效人声录音',
+        title: '暂无可播放的录音',
         content: '是否尝试播放合成语音？合成语音仅供参考，不保证其正确性！',
         confirmText: '继续',
         success: async (res) => {
