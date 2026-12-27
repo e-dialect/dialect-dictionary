@@ -11,6 +11,7 @@ from django.views.decorators.http import require_POST
 from .dto.character_simple import character_simple
 from website.utils import token_check, filterInOrder
 from ..forms import CharacterForm
+from ..pronunciation.synthesis import synthesis_available
 from ..models import Word, Character, Pronunciation
 from .dto.character_normal import character_normal
 from .dto.character_all import character_all
@@ -92,7 +93,7 @@ def searchCharactersPinyin(request):
                     words_dict[item.standard_pinyin] = []
                 words_dict[item.standard_pinyin].append(item)
             for item in Pronunciation.objects.filter(pinyin__in=pinyin_list).filter(
-                visibility=True
+                visibility=True, word__visibility=True
             ):
                 if item.pinyin not in pronunciations_dict:
                     pronunciations_dict[item.pinyin] = item
@@ -165,10 +166,12 @@ def searchEachV2(request):
                     scores[character] = idx * 10
             for character in result:
                 word = Word.objects.filter(standard_pinyin=character.pinyin).filter(
-                    word=character.character
+                    word=character.character, visibility=True
                 )
                 word = word[0].id if word.exists() else None
-                source = Pronunciation.objects.filter(pinyin=character.pinyin)
+                source = Pronunciation.objects.filter(
+                    pinyin=character.pinyin, visibility=True, word__visibility=True
+                )
                 source = source[0].source if source.exists() else None
                 if character.character not in scores:
                     scores[character.character] = 1000
@@ -198,7 +201,11 @@ def searchEachV2(request):
                         "characters": result,
                     }
                 )
-            return JsonResponse({"characters": ans}, status=200)
+            response = {"characters": ans}
+            capability = synthesis_available()
+            if capability is not None:
+                response["synthesisAvailable"] = capability
+            return JsonResponse(response, status=200)
     except Exception as e:
         return JsonResponse({"msg": str(e)}, status=500)
 

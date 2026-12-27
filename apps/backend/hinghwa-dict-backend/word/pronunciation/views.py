@@ -31,6 +31,7 @@ from utils.exception.types.not_found import (
 from website.utils import token_check
 from website.notification.utils import sendNotification
 from website.storage import upload_file
+from .synthesis import _syllables, synthesis_available
 from ..forms import PronunciationForm
 from ..models import Word, Character, Pronunciation, split
 from django.utils import timezone
@@ -52,6 +53,10 @@ def get_pronunciation_by_id(id: int) -> Pronunciation:
     if not pronunciations.exists():
         raise PronunciationNotFoundException(id)
     return pronunciations[0]
+
+
+def _synthesis_unavailable():
+    return JsonResponse({"msg": "合成参考暂不可用。"}, status=503)
 
 
 class SearchPronunciations(View):
@@ -98,7 +103,12 @@ class SearchPronunciations(View):
                     "contributor": user_simple(pronunciation.contributor),
                 }
             )
-        return JsonResponse({"pronunciation": result, "total": total}, status=200)
+        response = {"pronunciation": result, "total": total}
+        if "word" in request.GET:
+            capability = synthesis_available()
+            if capability is not None:
+                response["synthesisAvailable"] = capability
+        return JsonResponse(response, status=200)
 
     # PN0102 增加一条语音
     def post(self, request) -> JsonResponse:
@@ -204,19 +214,21 @@ def MergeAudio(pinyins, path):
 
 @csrf_exempt
 def combinePronunciationV2(request):
+    site = getattr(settings, "SITE_CONFIG", None)
     try:
         # PN0203 获取发音
         if request.method == "GET":
-            submit_list = os.listdir(os.path.join(settings.SAVED_PINYIN, "submit"))
+            if site is not None:
+                if site.get("features", {}).get("pinyin") is not True:
+                    return JsonResponse({"msg": "本站未开启合成参考。"}, status=404)
+                available = set(_syllables("submit"))
+                if not available and not any(_syllables("combine")):
+                    return _synthesis_unavailable()
+            else:
+                submit_list = os.listdir(os.path.join(settings.SAVED_PINYIN, "submit"))
+                available = {file.replace(".mp3", "") for file in submit_list if file.endswith(".mp3")}
             # secondary 即保证拼音对，不保证音调的正确性
-            available = []
-            secondary_list = []
-            for file in submit_list:
-                if file.endswith(".mp3"):
-                    available.append(file.replace(".mp3", ""))
-                    secondary_list.append(file.replace(".mp3", "")[:-1])
-            available = set(available)
-            secondary = set(secondary_list)
+            secondary = {syllable[:-1] for syllable in available}
             inputs = []
             secondary_inputs = []
             if "words" in request.GET:
@@ -275,6 +287,16 @@ def combinePronunciationV2(request):
                         "dir": os.path.join(settings.SAVED_PINYIN, "combine"),
                     }
                 results.append(result)
+            if site is not None:
+                if not results:
+                    return _synthesis_unavailable()
+                for item in results:
+                    name = item["pinyin"]
+                    if not name or name.startswith(".") or os.path.basename(name) != name:
+                        return _synthesis_unavailable()
+                    source = os.path.join(item["dir"], name + ".mp3")
+                    if os.path.islink(source) or not os.path.isfile(source) or not os.path.getsize(source):
+                        return _synthesis_unavailable()
             dir = os.path.join(settings.MEDIA_ROOT, "audio", "public")
             if not os.path.exists(dir):
                 os.makedirs(dir)
@@ -288,11 +310,15 @@ def combinePronunciationV2(request):
                 key = "files/audio/public/" + filename.replace("_", "/")
                 url = upload_file(path, key)
                 return JsonResponse({"url": url}, status=200)
+            elif site is not None:
+                return _synthesis_unavailable()
             else:
                 return JsonResponse({"msg": f"Merge fail,msg:{result}"}, status=500)
         else:
             return JsonResponse({}, status=405)
     except Exception as e:
+        if site is not None:
+            return _synthesis_unavailable()
         return JsonResponse({"msg": str(e)}, status=500)
 
 
