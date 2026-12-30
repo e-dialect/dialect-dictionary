@@ -68,14 +68,13 @@ class SearchPronunciations(View):
             word_id = request.GET.get("word", "")
             if not word_id.isdecimal() or len(word_id) > 19 or int(word_id) > 2**63 - 1:
                 return JsonResponse({"msg": "请指定词条编号。"}, status=400)
-            # Preview is public even when a moderator opens the reader.
-            pronunciations = Pronunciation.objects.filter(visibility=True, word__visibility=True)
-        elif ("token" in request.headers) and token_check(
+        # Preview is public even when a moderator opens the reader.
+        if not preview and "token" in request.headers and token_check(
             request.headers["token"], settings.JWT_KEY, -1
         ):
             pronunciations = Pronunciation.objects.all()
         else:
-            pronunciations = Pronunciation.objects.filter(visibility=True)
+            pronunciations = Pronunciation.objects.filter(visibility=True, word__visibility=True)
         if "visibility" in request.GET:
             pronunciations = pronunciations.filter(
                 visibility=request.GET["visibility"] == "true"
@@ -340,10 +339,15 @@ class ManagePronunciation(View):
     # PN0101 获取发音信息
     def get(self, request, id):
         pronunciation = get_pronunciation_by_id(id)
-        if not pronunciation.visibility:
+        # The detail includes both the parent word and the recording source.
+        word = pronunciation.word
+        if not word.visibility or not pronunciation.visibility:
             user = get_request_user(request)
-            if not user.is_superuser and user.id != pronunciation.contributor_id:
-                raise ForbiddenException()
+            if not user.is_superuser:
+                if not word.visibility and user.id != word.contributor_id:
+                    raise ForbiddenException()
+                if not pronunciation.visibility and user.id != pronunciation.contributor_id:
+                    raise ForbiddenException()
         Pronunciation.objects.filter(pk=pronunciation.pk).update(views=F("views") + 1)
         pronunciation.views += 1
 

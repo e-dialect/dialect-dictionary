@@ -7,6 +7,7 @@ from django.db import connection
 from django.test import TestCase, override_settings
 
 from user.models import User, UserInfo
+from utils.token import generate_token
 from word.models import Pronunciation, Word
 
 
@@ -71,6 +72,42 @@ class RecordingPreviewTests(TestCase):
         hidden = self.lookup(preview=1)
         self.assertEqual(hidden["total"], 0)
         self.assertEqual(hidden["pronunciation"], [])
+
+    def test_withdrawn_word_hides_recording_metadata_until_republished(self):
+        recording = self.record("/api/media/withdrawn.wav")
+        detail = f"/pronunciation/{recording.pk}"
+        Word.objects.filter(pk=self.word.pk).update(visibility=False)
+        for params in ({}, {"page": 1, "pageSize": 10}, {"preview": 1}):
+            with self.subTest(params=params):
+                result = self.lookup(**params)
+                self.assertEqual(result["total"], 0)
+                self.assertEqual(result["pronunciation"], [])
+        self.assertEqual(self.client.get(detail).status_code, 403)
+        recording.refresh_from_db()
+        self.assertEqual(recording.views, 0)
+
+        moderator = User.objects.create_superuser("synthetic-moderator", password=None)
+        token = generate_token(moderator)
+        self.assertEqual(self.client.get(detail, HTTP_TOKEN=token).status_code, 200)
+        Word.objects.filter(pk=self.word.pk).update(visibility=True)
+        self.assertEqual(self.lookup()["total"], 1)
+        self.assertEqual(self.client.get(detail).status_code, 200)
+
+    def test_recording_and_word_permissions_are_checked_independently(self):
+        speaker = User.objects.create_user("synthetic-speaker")
+        UserInfo.objects.create(user=speaker, nickname="合成录音者")
+        recording = Pronunciation.objects.create(
+            word=self.word, contributor=speaker, source="/api/media/clip.wav", visibility=False
+        )
+        detail = f"/pronunciation/{recording.pk}"
+        speaker_token = generate_token(speaker)
+        author_token = generate_token(self.author)
+        self.assertEqual(self.client.get(detail, HTTP_TOKEN=speaker_token).status_code, 200)
+        self.assertEqual(self.client.get(detail, HTTP_TOKEN=author_token).status_code, 403)
+        Word.objects.filter(pk=self.word.pk).update(visibility=False)
+        Pronunciation.objects.filter(pk=recording.pk).update(visibility=True)
+        self.assertEqual(self.client.get(detail, HTTP_TOKEN=speaker_token).status_code, 403)
+        self.assertEqual(self.client.get(detail, HTTP_TOKEN=author_token).status_code, 200)
 
     def test_empty_and_unplayable_sources_keep_synthesis_capability(self):
         with TemporaryDirectory() as directory, override_settings(
