@@ -40,6 +40,7 @@ services:
       DICTIONARY_CONFIG: /config/site.json
     volumes:
       - ${SITE_CONFIG:-./config/examples/coast.json}:/config/site.json:ro
+      - ./runtime/fonts:/opt/dictionary-fonts:ro
     depends_on:
       backend:
         condition: service_healthy
