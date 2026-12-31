@@ -2,7 +2,9 @@
 
 把自己的方言资料整理成可检索、可听录音的网站。一个部署同时提供电脑网页和手机网页，可配置站名、方言、Logo 与内容来源。源码来自兴化语记的后端、Web 和 Uni-App，保留原作者与组件许可。
 
-完整的[中文使用指南](docs/README.md)按安装、资料包、代理和备份组织；不了解目录时先看[目录说明](docs/directory.md)。
+**先看[中文使用指南](docs/README.md)**，按“第一次试用、已有站点升级、准备搬家”选择操作。拿到源码包想先看一个例子？用 Python 3.10+ 执行 `./dictionary preview packages/examples/synthetic-legacy-v1`，不用 Docker，不写数据库。看到的是一个合成词和一段静音的资料清单，不是可用词库。
+
+已有站点请先看[本版变化与升级、回退](docs/README.md#版本与升级)，不要把新源码直接解压到原目录。备份文件用 `./dictionary verify-backup` 核验，不要上传到网页的 ZIP 预览入口。
 
 ## 先在自己电脑上试用
 

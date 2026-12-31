@@ -21,7 +21,7 @@ cd dialect-dictionary
 
 也可在仓库页面选择 **Code → Download ZIP**，解压后进入包含 `dictionary`、`compose.yaml` 的目录。不要直接在压缩包预览窗口运行命令。GitHub 自动生成的源码 ZIP 没有本项目的发布清单，不需要运行下方清单校验；可先执行 `python3 dictionary version` 查看可用版本信息，未包含提交元数据时会显示 unknown。
 
-使用带 `RELEASE.json` / `MANIFEST.json` 的专门交付归档时，把包解压到新的安装目录，进入其中的 `dialect-dictionary/`，先核对交付清单：
+收到带 `SHA256SUMS` 的源码交付包时，先在文件所在目录用 macOS 的 `shasum -a 256 -c SHA256SUMS` 或 Linux 的 `sha256sum -c SHA256SUMS` 比对，确认来源可信。把包解压到新的安装目录，进入其中的 `dialect-dictionary/`，再核对交付清单：
 
 ```sh
 python3 tools/verify_package.py
@@ -104,4 +104,4 @@ curl --fail http://localhost:18080/healthz
 
 每个新安装应在干净目录中执行初始化。入口为新建的 .env 保存唯一项目名，重复初始化会保留原项目及数据卷。运行 ./dictionary check 核对项目名、目录、数据卷与端口。两个实例应使用不同的 `COMPOSE_PROJECT_NAME`、`HTTP_PORT` 和站点配置。实例名决定默认数据卷隔离；已有数据的实例不要随意改名，也不要让两个可写实例共享恢复目录。
 
-升级前按[备份指南](backup.md)停写并演练恢复，保存旧源码、旧镜像及有效配置。需要回滚时使用旧镜像与匹配的升级前快照；不能直接把新版本已迁移的数据库交给旧版本。
+已有安装先看[版本与升级](README.md#版本与升级)。在原目录按[备份指南](backup.md)停写，保存旧源码、旧镜像及有效配置；在单独的新目录做离线核验和恢复演练。升级与回退都不能让两个实例共用可写数据。
