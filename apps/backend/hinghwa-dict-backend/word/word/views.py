@@ -16,7 +16,7 @@ from website.utils import evaluate, token_check, filterInOrder
 from user.dto.user_simple import user_simple
 from ..forms import WordForm
 from ..models import ResourcePackageEntry, Word, User
-from .word2pronunciation import word2pronunciation
+from .word2pronunciation import recording_match
 from utils.exception.types.unauthorized import UnauthorizedException
 from utils.token import token_pass, token_user
 from .dto.word_all import word_all
@@ -142,12 +142,13 @@ def searchWords(request):
             result = Word.objects.filter(id__in=body["words"], visibility=True)
             result = filterInOrder(result, body["words"])
             for word in result:
-                pronunciation = word2pronunciation(word, "null")
+                source, reference = recording_match(word)
                 words.append(
                     {
                         "word": word_simple(word),
                         "contributor": user_simple(word.contributor),
-                        "pronunciation": {"url": pronunciation, "tts": "null"},
+                        "pronunciation": {"url": source or "null", "tts": "null",
+                                          **({"sourceWord": reference} if reference else {})},
                     }
                 )
             return JsonResponse({"words": words}, status=200)

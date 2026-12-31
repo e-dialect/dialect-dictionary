@@ -18,10 +18,15 @@
           class="margin-bottom-xs"
         >
           <text>{{ item.word.standard_pinyin }}</text>
-          <text class="text-grey padding-left">
+          <text v-if="item.word.standard_ipa" class="text-grey padding-left">
             /{{ item.word.standard_ipa }}/
           </text>
-          <WordPronunciationButton :source="item.pronunciation.url" />
+          <WordPronunciationButton
+            v-if="validSource(item.pronunciation?.url)"
+            :source="item.pronunciation.url"
+            :source-word="item.pronunciation.sourceWord"
+          />
+          <text v-else class="text-blue padding-left">查看发音详情</text>
         </view>
         <view class="text-grey definition">
           {{ item.word.definition }}
@@ -40,6 +45,7 @@
 </template>
 <script>
 
+import { validSource } from '@/utils/audio';
 import { toWordPage } from '@/routers/word';
 import WordPronunciationButton from '@/components/WordPronunciationButton.vue';
 
@@ -52,7 +58,7 @@ export default {
       default: () => [],
     },
   },
-  methods: { toWordPage },
+  methods: { toWordPage, validSource },
 };
 </script>
 

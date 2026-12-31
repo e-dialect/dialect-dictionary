@@ -20,7 +20,7 @@
         <span v-if="word.standard_ipa" style="font-size: 100%;color: rgb(155,155,155);padding-left: 18px">
           / {{ word.standard_ipa }}/
         </span>
-        <PlayWordSoundButton :url="word.source" :pinyin="word.standard_pinyin" :ipa="word.standard_ipa" :word-id="word.id"/>
+        <PlayWordSoundButton :url="word.source" :source-word="word.sourceWord" :pinyin="word.standard_pinyin" :ipa="word.standard_ipa" :word-id="word.id"/>
       </template>
 
       <template v-slot:extra>
@@ -103,12 +103,13 @@
         <a-col :span="22">
           <div v-if="recordingsFailed" role="alert">
             录音列表加载失败。
-            <a-button @click="loadRecordings">重新加载录音</a-button>
+            <a-button @click="loadRecordings()">重新加载录音</a-button>
           </div>
           <a-table v-else :loading="recordingsLoading"
             :columns="columns.filter(column => $featureEnabled('geography') || !['county', 'town'].includes(column.key))"
             :data-source="pronunciation"
-            :pagination="{ simple: true}"
+            :pagination="{ simple: true, current: recordingsPage, pageSize: recordingsPageSize, total: recordingsTotal }"
+            @change="loadRecordings($event.current)"
           >
             <span slot="contributor" slot-scope="text, record">
               <router-link :to="{name:'UserDetails',params:{id:record.contributor.id.toString()}}">
@@ -118,7 +119,8 @@
             </span>
             <span slot="customTitle"> Name</span>
             <span slot="action" slot-scope="text, record">
-              <audio :src="record.pronunciation.source" controls/>
+              <audio v-if="record.audioSource" :src="record.audioSource" controls preload="none"/>
+              <span v-else>暂无录音</span>
             </span>
           </a-table>
         </a-col>
@@ -169,6 +171,10 @@ export default {
     return {
       loading: true,
       loadFailed: false,
+      recordingsPage: 1,
+      recordingsPageSize: 10,
+      recordingsTotal: 0,
+      recordingsVersion: 0,
       recordingsLoading: false,
       recordingsFailed: false,
       requestVersion: 0,
@@ -243,6 +249,7 @@ export default {
   },
   beforeDestroy () {
     this.requestVersion++
+    this.recordingsVersion++
   },
   methods: {
     async getWordDetails () {
@@ -251,6 +258,11 @@ export default {
       this.loadFailed = false
       this.visible = false
       this.word = null
+      this.recordingsVersion++
+      this.recordingsPage = 1
+      this.recordingsTotal = 0
+      this.recordingsLoading = false
+      this.recordingsFailed = false
       this.pronunciation = []
       try {
         const { word } = await getWordDetails(this.id)
@@ -272,18 +284,31 @@ export default {
         if (version === this.requestVersion) this.loading = false
       }
     },
-    async loadRecordings () {
-      const version = this.requestVersion
+    audioSource (value) {
+      const source = typeof value === 'string' ? value.trim() : ''
+      return source === 'null' ? '' : source
+    },
+    async loadRecordings (page = this.recordingsPage) {
+      const version = ++this.recordingsVersion
+      this.recordingsPage = page
+      this.pronunciation = []
       this.recordingsFailed = false
       this.recordingsLoading = true
       try {
-        const res = await axios.get('/pronunciation', { params: { word: this.id } })
-        if (version !== this.requestVersion) return
-        this.pronunciation = res.data.pronunciation.map(item => ({ ...item, key: item.pronunciation.id }))
+        const res = await axios.get('/pronunciation', {
+          params: { word: this.id, page, pageSize: this.recordingsPageSize }
+        })
+        if (version !== this.recordingsVersion) return
+        this.recordingsTotal = res.data.total
+        this.pronunciation = res.data.pronunciation.map(item => ({
+          ...item,
+          key: item.pronunciation.id,
+          audioSource: this.audioSource(item.pronunciation.source)
+        }))
       } catch {
-        if (version === this.requestVersion) this.recordingsFailed = true
+        if (version === this.recordingsVersion) this.recordingsFailed = true
       } finally {
-        if (version === this.requestVersion) this.recordingsLoading = false
+        if (version === this.recordingsVersion) this.recordingsLoading = false
       }
     },
     /**

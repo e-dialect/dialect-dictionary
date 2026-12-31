@@ -31,6 +31,8 @@ from utils.exception.types.not_found import (
 from website.utils import token_check
 from website.notification.utils import sendNotification
 from website.storage import upload_file
+from .synthesis import _syllables, synthesis_available
+from ..word.word2pronunciation import with_audio
 from ..forms import PronunciationForm
 from ..models import Word, Character, Pronunciation, split
 from django.utils import timezone
@@ -54,15 +56,25 @@ def get_pronunciation_by_id(id: int) -> Pronunciation:
     return pronunciations[0]
 
 
+def _synthesis_unavailable():
+    return JsonResponse({"msg": "合成参考暂不可用。"}, status=503)
+
+
 class SearchPronunciations(View):
     # PN0201 发音的批量获取
     def get(self, request) -> JsonResponse:
-        if ("token" in request.headers) and token_check(
+        preview = request.GET.get("preview") == "1"
+        if preview:
+            word_id = request.GET.get("word", "")
+            if not word_id.isdecimal() or len(word_id) > 19 or int(word_id) > 2**63 - 1:
+                return JsonResponse({"msg": "请指定词条编号。"}, status=400)
+        # Preview is public even when a moderator opens the reader.
+        if not preview and "token" in request.headers and token_check(
             request.headers["token"], settings.JWT_KEY, -1
         ):
             pronunciations = Pronunciation.objects.all()
         else:
-            pronunciations = Pronunciation.objects.filter(visibility=True)
+            pronunciations = Pronunciation.objects.filter(visibility=True, word__visibility=True)
         if "visibility" in request.GET:
             pronunciations = pronunciations.filter(
                 visibility=request.GET["visibility"] == "true"
@@ -79,17 +91,23 @@ class SearchPronunciations(View):
             pronunciations = pronunciations.filter(
                 contributor__id=request.GET["contributor"]
             )
-        pronunciations = list(pronunciations)
-        pronunciations.sort(key=lambda item: item.id)
-        total = len(pronunciations)
-        if ("order" in request.GET) and request.GET["order"] == "1":
-            pronunciations.reverse()
-        if "pageSize" in request.GET:
-            pageSize = int(request.GET["pageSize"])
-            page = int(request.GET["page"])
-            r = min(len(pronunciations), page * pageSize)
-            l = min(len(pronunciations) + 1, (page - 1) * pageSize)
-            pronunciations = pronunciations[l:r]
+        pronunciations = pronunciations.order_by("-pk" if request.GET.get("order") == "1" else "pk")
+        # Count all matching list rows, including those without media. Only the
+        # preview skips those rows. The gallery retains its original page offsets.
+        if preview or "pageSize" in request.GET:
+            total = pronunciations.count()
+            if preview:
+                pronunciations = with_audio(pronunciations)[:1]
+            else:
+                page_size = int(request.GET["pageSize"])
+                page = int(request.GET["page"])
+                start, end, _ = slice((page - 1) * page_size, page * page_size).indices(total)
+                pronunciations = pronunciations[start:end]
+        else:
+            total = None
+        pronunciations = pronunciations.select_related(
+            "word", "contributor__user_info", "verifier__user_info"
+        )
         result = []
         for pronunciation in pronunciations:
             result.append(
@@ -98,7 +116,12 @@ class SearchPronunciations(View):
                     "contributor": user_simple(pronunciation.contributor),
                 }
             )
-        return JsonResponse({"pronunciation": result, "total": total}, status=200)
+        response = {"pronunciation": result, "total": len(result) if total is None else total}
+        if "word" in request.GET:
+            capability = synthesis_available()
+            if capability is not None:
+                response["synthesisAvailable"] = capability
+        return JsonResponse(response, status=200)
 
     # PN0102 增加一条语音
     def post(self, request) -> JsonResponse:
@@ -204,19 +227,21 @@ def MergeAudio(pinyins, path):
 
 @csrf_exempt
 def combinePronunciationV2(request):
+    site = getattr(settings, "SITE_CONFIG", None)
     try:
         # PN0203 获取发音
         if request.method == "GET":
-            submit_list = os.listdir(os.path.join(settings.SAVED_PINYIN, "submit"))
+            if site is not None:
+                if site.get("features", {}).get("pinyin") is not True:
+                    return JsonResponse({"msg": "本站未开启合成参考。"}, status=404)
+                available = set(_syllables("submit"))
+                if not available and not any(_syllables("combine")):
+                    return _synthesis_unavailable()
+            else:
+                submit_list = os.listdir(os.path.join(settings.SAVED_PINYIN, "submit"))
+                available = {file.replace(".mp3", "") for file in submit_list if file.endswith(".mp3")}
             # secondary 即保证拼音对，不保证音调的正确性
-            available = []
-            secondary_list = []
-            for file in submit_list:
-                if file.endswith(".mp3"):
-                    available.append(file.replace(".mp3", ""))
-                    secondary_list.append(file.replace(".mp3", "")[:-1])
-            available = set(available)
-            secondary = set(secondary_list)
+            secondary = {syllable[:-1] for syllable in available}
             inputs = []
             secondary_inputs = []
             if "words" in request.GET:
@@ -275,6 +300,16 @@ def combinePronunciationV2(request):
                         "dir": os.path.join(settings.SAVED_PINYIN, "combine"),
                     }
                 results.append(result)
+            if site is not None:
+                if not results:
+                    return _synthesis_unavailable()
+                for item in results:
+                    name = item["pinyin"]
+                    if not name or name.startswith(".") or os.path.basename(name) != name:
+                        return _synthesis_unavailable()
+                    source = os.path.join(item["dir"], name + ".mp3")
+                    if os.path.islink(source) or not os.path.isfile(source) or not os.path.getsize(source):
+                        return _synthesis_unavailable()
             dir = os.path.join(settings.MEDIA_ROOT, "audio", "public")
             if not os.path.exists(dir):
                 os.makedirs(dir)
@@ -288,11 +323,15 @@ def combinePronunciationV2(request):
                 key = "files/audio/public/" + filename.replace("_", "/")
                 url = upload_file(path, key)
                 return JsonResponse({"url": url}, status=200)
+            elif site is not None:
+                return _synthesis_unavailable()
             else:
                 return JsonResponse({"msg": f"Merge fail,msg:{result}"}, status=500)
         else:
             return JsonResponse({}, status=405)
     except Exception as e:
+        if site is not None:
+            return _synthesis_unavailable()
         return JsonResponse({"msg": str(e)}, status=500)
 
 
@@ -300,10 +339,15 @@ class ManagePronunciation(View):
     # PN0101 获取发音信息
     def get(self, request, id):
         pronunciation = get_pronunciation_by_id(id)
-        if not pronunciation.visibility:
+        # The detail includes both the parent word and the recording source.
+        word = pronunciation.word
+        if not word.visibility or not pronunciation.visibility:
             user = get_request_user(request)
-            if not user.is_superuser and user.id != pronunciation.contributor_id:
-                raise ForbiddenException()
+            if not user.is_superuser:
+                if not word.visibility and user.id != word.contributor_id:
+                    raise ForbiddenException()
+                if not pronunciation.visibility and user.id != pronunciation.contributor_id:
+                    raise ForbiddenException()
         Pronunciation.objects.filter(pk=pronunciation.pk).update(views=F("views") + 1)
         pronunciation.views += 1
 

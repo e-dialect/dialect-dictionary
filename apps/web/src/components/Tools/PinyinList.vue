@@ -22,7 +22,7 @@
             <span v-for="(ktem,index3) in jtem.characters" :key="index3.toString()" style="padding-right: 16px">
               <span v-if="ktem.word===null">{{ ktem.pinyin }}</span>
               <router-link v-else :to="{name:'WordDetails',params:{id:ktem.word}}">{{ ktem.pinyin }}</router-link>
-              <PlaySoundButton :url="ktem.source" :pinyin="ktem.pinyin" :word-id="ktem.word"/>
+              <PlayWordSoundButton :url="ktem.source" :source-word="ktem.sourceWord" :pinyin="synthesisAvailable ? ktem.pinyin : ''"/>
             </span>
           </div>
         </a-collapse-panel>
@@ -35,17 +35,18 @@
 
 <script>
 import axios from 'axios'
-import PlaySoundButton from './PlaySoundButton'
+import PlayWordSoundButton from './PlayWordSoundButton'
 
 export default {
   name: 'PinyinList',
-  components: { PlaySoundButton },
+  components: { PlayWordSoundButton },
   props: ['keyWords'],
   data () {
     return {
       loading: false,
       failed: false,
       requestId: 0,
+      synthesisAvailable: false,
       characters: []
     }
   },
@@ -59,12 +60,16 @@ export default {
     async getPinyin (key) {
       const request = ++this.requestId
       this.characters = []
+      this.synthesisAvailable = false
       this.failed = false
       this.loading = Boolean(key && this.$featureEnabled('pinyin'))
       if (!this.loading) return
       try {
         const { data } = await axios.get('/characters/words/v2', { params: { search: key } })
-        if (request === this.requestId) this.characters = data.characters
+        if (request !== this.requestId || this._isDestroyed) return
+        this.characters = data.characters
+        this.synthesisAvailable = data.synthesisAvailable !== false
+        this.$emit('synthesis-available', this.synthesisAvailable)
       } catch {
         if (request === this.requestId) this.failed = true
       } finally {

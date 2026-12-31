@@ -11,6 +11,8 @@ from django.views.decorators.http import require_POST
 from .dto.character_simple import character_simple
 from website.utils import token_check, filterInOrder
 from ..forms import CharacterForm
+from ..pronunciation.synthesis import synthesis_available
+from ..word.word2pronunciation import with_audio
 from ..models import Word, Character, Pronunciation
 from .dto.character_normal import character_normal
 from .dto.character_all import character_all
@@ -92,7 +94,7 @@ def searchCharactersPinyin(request):
                     words_dict[item.standard_pinyin] = []
                 words_dict[item.standard_pinyin].append(item)
             for item in Pronunciation.objects.filter(pinyin__in=pinyin_list).filter(
-                visibility=True
+                visibility=True, word__visibility=True
             ):
                 if item.pinyin not in pronunciations_dict:
                     pronunciations_dict[item.pinyin] = item
@@ -164,12 +166,15 @@ def searchEachV2(request):
                 if character not in scores:
                     scores[character] = idx * 10
             for character in result:
-                word = Word.objects.filter(standard_pinyin=character.pinyin).filter(
-                    word=character.character
-                )
-                word = word[0].id if word.exists() else None
-                source = Pronunciation.objects.filter(pinyin=character.pinyin)
-                source = source[0].source if source.exists() else None
+                word = Word.objects.filter(
+                    standard_pinyin=character.pinyin, word=character.character, visibility=True
+                ).values_list("pk", flat=True).first()
+                recording = with_audio(Pronunciation.objects.filter(
+                    pinyin=character.pinyin, visibility=True, word__visibility=True
+                )).order_by("pk").values("source", "word_id", "word__word").first()
+                item = character_all(character, word, recording["source"] if recording else None)
+                if recording and recording["word_id"] != word:
+                    item["sourceWord"] = recording["word__word"]
                 if character.character not in scores:
                     scores[character.character] = 1000
                 if character.traditional not in scores:
@@ -177,9 +182,7 @@ def searchEachV2(request):
                 score = min(scores[character.character], scores[character.traditional])
                 if (score, character.character, character.traditional) not in dic:
                     dic[(score, character.character, character.traditional)] = []
-                dic[(score, character.character, character.traditional)].append(
-                    character_all(character, word, source)
-                )
+                dic[(score, character.character, character.traditional)].append(item)
             ans = []
             dict_list = sorted(dic.keys())
             for score, character, traditional in dict_list:
@@ -198,7 +201,11 @@ def searchEachV2(request):
                         "characters": result,
                     }
                 )
-            return JsonResponse({"characters": ans}, status=200)
+            response = {"characters": ans}
+            capability = synthesis_available()
+            if capability is not None:
+                response["synthesisAvailable"] = capability
+            return JsonResponse(response, status=200)
     except Exception as e:
         return JsonResponse({"msg": str(e)}, status=500)
 

@@ -4,10 +4,12 @@ from ...models import Character, Word, Pronunciation
 def character_simple(character: Character) -> dict:
     dic = {}
     word = Word.objects.filter(standard_pinyin=character.pinyin).filter(
-        word=character.character
+        word=character.character, visibility=True
     )
     word_id = word[0].id if word.exists() else None
-    source = Pronunciation.objects.filter(pinyin=character.pinyin)
+    source = Pronunciation.objects.filter(
+        pinyin=character.pinyin, visibility=True, word__visibility=True
+    )
     source_value = source[0].source if source.exists() else None
 
     # 构建字典

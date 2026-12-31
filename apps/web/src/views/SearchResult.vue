@@ -15,11 +15,9 @@
       <p v-if="!keyWords">请输入要查询的内容。</p>
       <template v-else>
         <h1 class="search-heading">“{{ keyWords }}”的搜索结果</h1>
-        <div v-if="$featureEnabled('pinyin') && Chinese.length">
-          <h1>听句子</h1>
-          <a-button icon="sound" @click="playWords()" style="margin-left:100px">
-            我已保护好耳朵，坚持试听一下
-          </a-button>
+        <div v-if="$featureEnabled('pinyin') && Chinese.length && synthesisAvailable">
+          <h2>听句子</h2>
+          <PlayWordSoundButton :words="Chinese"/>
           <a-divider></a-divider>
         </div>
         <div v-if="$featureEnabled('pinyin') && Chinese.length">
@@ -28,6 +26,7 @@
             <PinyinList
               :key="keyWords"
               :key-words="Chinese"
+              @synthesis-available="synthesisAvailable = $event"
               style="width: 80%"
             />
           </a-row>
@@ -73,6 +72,7 @@
 </template>
 
 <script>
+import PlayWordSoundButton from '../components/Tools/PlayWordSoundButton'
 import PinyinList from '../components/Tools/PinyinList'
 import WordList from '../components/Tools/WordList'
 import ArticleList from '../components/Articles/ArticleList'
@@ -82,6 +82,7 @@ import { resultPage } from '@/utils/resultPage'
 export default {
   name: 'SearchResult',
   components: {
+    PlayWordSoundButton,
     ArticleList,
     WordList,
     PinyinList
@@ -111,11 +112,7 @@ export default {
       articles: [],
       words: [],
       searchContent: '',
-      pronunciation: {
-        url: '',
-        loading: false,
-        disabled: false
-      }
+      synthesisAvailable: false
     }
   },
   created () {
@@ -156,18 +153,10 @@ export default {
       this.articles = []
       this.loading = { articles: false, words: false }
       this.failed = { articles: false, words: false }
-      this.pronunciation = { url: '', loading: false, disabled: true }
+      this.synthesisAvailable = false
       if (!this.searchContent) return
       this.loadResults('words', request)
       this.loadResults('articles', request)
-      if (!this.Chinese || !this.$featureEnabled('pinyin')) return
-      this.pronunciation.loading = true
-      try {
-        const { data } = await axios.get('/pronunciation/combine', { params: { words: this.Chinese } })
-        if (request === this.requestId) this.pronunciation = { url: data.url, loading: false, disabled: !data.url }
-      } catch {
-        if (request === this.requestId) this.pronunciation.loading = false
-      }
     },
     search (content) {
       content = content.trim()
@@ -181,19 +170,6 @@ export default {
       } else {
         this.$message.warning('请先输入搜索内容哦~')
       }
-    },
-    playWords () {
-      if (!this.$featureEnabled('pinyin')) return
-      if (this.pronunciation.loading) {
-        this.$message.warning('正在合成中，请稍后再试！')
-        return
-      }
-      if (this.pronunciation.disabled) {
-        this.$message.warning('很抱歉，这句话太难了，暂时合成不了！')
-        return
-      }
-      this.$message.warning('该语音由机器生成仅供参考！（可能存在错误）')
-      new Audio(this.pronunciation.url).play()
     }
   }
 }

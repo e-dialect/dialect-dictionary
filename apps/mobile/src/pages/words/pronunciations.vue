@@ -37,6 +37,7 @@
         </view>
         <WordPronunciationButton
           :source="word.source"
+          :source-word="word.sourceWord"
           :ipa="word.standard_ipa"
           :pinyin="word.standard_pinyin"
           :word-id="id"
@@ -61,9 +62,11 @@
                   {{ ` /${item.pronunciation.ipa}/ ` }}
                 </text>
                 <text
+                  v-if="validSource(item.pronunciation.source)"
                   class="cuIcon-notificationfill text-blue"
-                  @tap="playAudio(item.pronunciation.source)"
+                  @tap="playAudio(validSource(item.pronunciation.source))"
                 />
+                <text v-else class="text-grey text-sm">暂无录音</text>
               </view>
               <view class="margin-top">
                 <text>来源：</text>
@@ -112,7 +115,7 @@
 import { getPronunciations, getPronunciationsWithTotal } from '@/services/pronunciation';
 import { getWordDetails } from '@/services/word';
 import { setClipboard } from '@/utils/clipboard';
-import { playAudio } from '@/utils/audio';
+import { playAudio, validSource } from '@/utils/audio';
 import { toUserPage } from '@/routers/user';
 import { toUploadPronunciationPage } from '@/routers/word';
 import WordPronunciationButton from '@/components/WordPronunciationButton.vue';
@@ -147,6 +150,7 @@ export default {
     toUploadPronunciationPage,
     toUserPage,
     playAudio,
+    validSource,
     setClipboard,
     async loadMorePronunciations() {
       if (this.status === 'noMore') {
